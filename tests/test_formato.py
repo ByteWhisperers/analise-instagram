@@ -386,6 +386,157 @@ conferir("e sem brilho medido, o alvo fica None em vez de inventado",
          magro["cor"]["brilho_alvo"], None)
 
 
+# ------------------------------------------------- a serie e os eventos
+#
+# O texto abaixo e o formato REAL do ffmpeg 9.0, conferido rodando os filtros
+# no post `DcloptulK0e` em 03/09/2026. Dois detalhes que so a saida de verdade
+# revela, e que um texto inventado teria errado:
+#
+#   1. o `scdet` emite `mafd` e `score` em TODO quadro, mas `scd.time` so nos
+#      quadros em que detectou corte. Contar `mafd` daria 120 cortes em 4
+#      segundos, onde ha 5.
+#   2. o `blackdetect` do ffmpeg 9 escreve METADATA (`lavfi.black_start`), nao
+#      so a linha de log que as versoes antigas escreviam.
+
+SERIE_CRUA = """frame:0    pts:0       pts_time:0
+lavfi.signalstats.YAVG=124.194
+lavfi.signalstats.YLOW=48
+lavfi.signalstats.YHIGH=180
+lavfi.signalstats.SATAVG=16.2127
+lavfi.signalstats.HUEMED=168
+lavfi.signalstats.YDIF=0
+lavfi.signalstats.UDIF=0
+lavfi.signalstats.VDIF=0
+frame:1    pts:24000   pts_time:0.5
+lavfi.signalstats.YAVG=19.5398
+lavfi.signalstats.YLOW=16
+lavfi.signalstats.YHIGH=16
+lavfi.signalstats.SATAVG=3.1
+lavfi.signalstats.HUEMED=170
+lavfi.signalstats.YDIF=104.6
+lavfi.signalstats.UDIF=2.0
+lavfi.signalstats.VDIF=1.0
+"""
+
+SOM_CRU = """frame:0    pts:0       pts_time:0
+lavfi.r128.M=-120.691
+frame:1    pts:4800    pts_time:0.1
+lavfi.r128.M=-10.311
+frame:2    pts:9600    pts_time:0.2
+lavfi.r128.M=-13.327
+frame:5    pts:24000   pts_time:0.5
+lavfi.r128.M=-30.0
+frame:6    pts:28800   pts_time:0.6
+lavfi.r128.M=-32.0
+"""
+
+EVENTOS_CRUS = """frame:1    pts:400     pts_time:0.0333667
+lavfi.scd.mafd=42.439
+lavfi.scd.score=42.439
+lavfi.scd.time=0.0333667
+frame:3    pts:1200    pts_time:0.1001
+lavfi.scd.mafd=0.630
+lavfi.scd.score=0.630
+frame:40   pts:16000   pts_time:1.334
+lavfi.black_start=1.334
+frame:70   pts:28000   pts_time:2.334
+lavfi.black_end=2.334
+frame:90   pts:36000   pts_time:3.0
+lavfi.freezedetect.freeze_start=3.0
+"""
+
+
+print("\n=== a serie densa: o instante deixa de ser jogado fora ===")
+
+amostras = formato.serie(SERIE_CRUA, SOM_CRU)
+conferir("uma linha por instante amostrado", len(amostras), 2)
+conferir("o instante vira milissegundo inteiro",
+         [a["instante_ms"] for a in amostras], [0, 500])
+conferir("guarda os 8 campos do signalstats, nao 2",
+         sorted(k for k in amostras[0] if k not in ("instante_ms", "sonoridade")),
+         ["brilho", "brilho_alto", "brilho_baixo", "matiz", "movimento",
+          "movimento_u", "movimento_v", "saturacao"])
+conferir("o brilho da primeira amostra", amostras[0]["brilho"], 124.194)
+# YDIF e a diferenca para a amostra ANTERIOR. No primeiro quadro nao ha
+# anterior, e o ffmpeg emite 0 — que aqui e medida, nao ausencia.
+conferir("o movimento do primeiro quadro e 0 medido", amostras[0]["movimento"], 0.0)
+conferir("e o do segundo mostra a troca de plano", amostras[1]["movimento"], 104.6)
+
+print("\n=== som e imagem passam a dividir a mesma grade ===")
+
+# Sem grade comum nao da para perguntar se o audio sobe antes ou depois do
+# corte. A curva do ebur128 fala a cada 100ms; a imagem, a cada 500ms.
+conferir("a curva do ebur128 e lida inteira", len(formato.curva_de_som(SOM_CRU)), 5)
+# Mediana de -10,311 e -13,327 (os dois dentro da janela 0..500ms).
+# O -120,691 do quadro zero fica de fora: e o ebur128 se enchendo, nao silencio.
+conferir("cada amostra fica com a mediana da SUA janela",
+         amostras[0]["sonoridade"], -11.82)
+conferir("e a janela seguinte tem a sua", amostras[1]["sonoridade"], -31.0)
+conferir_que("o -120 dB de inicializacao nao envenena a mediana",
+             amostras[0]["sonoridade"] > -20)
+conferir("video mudo deixa a sonoridade em None, nunca em 0",
+         formato.serie(SERIE_CRUA, "")[0]["sonoridade"], None)
+conferir("e sem serie nenhuma, sai lista vazia", formato.serie("", SOM_CRU), [])
+
+print("\n=== os eventos: esparsos, e sem grade ===")
+
+achados = formato.eventos(EVENTOS_CRUS, SOM_CRU)
+tipos = [e["tipo"] for e in achados]
+conferir("um corte, um preto e um congelado", tipos,
+         ["corte", "preto", "congelado"])
+conferir("saem em ordem de tempo",
+         [e["inicio_ms"] for e in achados], [33, 1334, 3000])
+
+corte = achados[0]
+# O `select='gt(scene,..)'` de antes so dizia "houve corte". O `scdet` da o
+# score que ele mesmo comparou com o limiar — e um corte seco de um movimento
+# de camera forte deixam de ter o mesmo peso.
+conferir("o corte traz a FORCA, que antes se perdia", corte["forca"], 42.439)
+conferir("e nao tem duracao: fim_ms e None, nunca 0", corte["fim_ms"], None)
+conferir_que("o quadro com mafd abaixo do limiar NAO virou corte",
+             tipos.count("corte") == 1)
+
+conferir("o trecho preto fecha com inicio e fim",
+         (achados[1]["inicio_ms"], achados[1]["fim_ms"]), (1334, 2334))
+# O ffmpeg nao emite o `end` quando o arquivo acaba dentro do trecho.
+# Descartar seria perder justamente o congelamento final que segura o loop.
+conferir("congelado que nunca fechou sobrevive com fim_ms None",
+         (achados[2]["inicio_ms"], achados[2]["fim_ms"]), (3000, None))
+
+print("\n=== o silencio e o pico ===")
+
+SILENCIO = """frame:10   pts:4800    pts_time:1.0
+lavfi.silence_start=1.0
+frame:30   pts:14400   pts_time:3.0
+lavfi.silence_end=3.0
+lavfi.silence_duration=2.0
+"""
+pausas = [e for e in formato.eventos("", SILENCIO) if e["tipo"] == "silencio"]
+conferir("a pausa vira um evento com duracao", len(pausas), 1)
+conferir("com inicio e fim", (pausas[0]["inicio_ms"], pausas[0]["fim_ms"]),
+         (1000, 3000))
+
+# O limiar do pico e relativo ao PROPRIO video. Um alvo absoluto de dB lavaria
+# a normalizacao do Instagram como se fosse escolha de quem editou — o mesmo
+# erro que `sugerir()` evita ao nao derivar alvo de audio.
+SOM_COM_PICO = "".join(
+    "frame:%d    pts:%d       pts_time:%.1f\nlavfi.r128.M=%.1f\n"
+    % (i, i * 4800, i * 0.1, valor)
+    for i, valor in enumerate([-30, -28, -29, -30, -12, -30, -29, -31]))
+picos = [e for e in formato.eventos("", SOM_COM_PICO) if e["tipo"] == "pico"]
+conferir("o maximo local bem acima da mediana vira pico", len(picos), 1)
+conferir("no instante certo", picos[0]["inicio_ms"], 400)
+conferir("com a sonoridade como forca", picos[0]["forca"], -12.0)
+# Curva plana nao tem pico. Se tivesse, todo video mudo geraria evento.
+plano = "".join(
+    "frame:%d    pts:%d       pts_time:%.1f\nlavfi.r128.M=-25.0\n"
+    % (i, i * 4800, i * 0.1) for i in range(8))
+conferir("curva plana nao inventa pico",
+         [e for e in formato.eventos("", plano) if e["tipo"] == "pico"], [])
+conferir("e video mudo nao gera evento de audio nenhum",
+         formato.eventos("", ""), [])
+
+
 print("\n" + "=" * 52)
 if falhas:
     print("%d TESTE(S) FALHARAM:" % len(falhas))

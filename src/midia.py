@@ -8,6 +8,7 @@ saber nada disso.
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 TAXA_DE_AMOSTRAGEM = 16000  # o que o Whisper espera; menos que isso ele reamostra
@@ -56,15 +57,18 @@ def achar_ffmpeg():
 LIMIAR_DE_CENA = 0.3  # acima disto, o quadro mudou o bastante para ser corte
 
 
-def _rodar(comando, timeout=900):
+def _rodar(comando, timeout=900, cwd=None):
     """Roda o ffmpeg e devolve (stdout, stderr). Nao levanta por codigo de saida.
 
     O `volumedetect` e o `cropdetect` escrevem no stderr e ainda assim terminam
     bem; tratar stderr como falha perderia justamente a medida.
+
+    `cwd` existe para a passada fundida escrever os arquivos de metadata por
+    nome puro — caminho absoluto do Windows quebra o filtro no dois-pontos.
     """
     try:
         resultado = subprocess.run(comando, capture_output=True, text=True,
-                                   timeout=timeout, errors="replace")
+                                   timeout=timeout, errors="replace", cwd=cwd)
     except subprocess.TimeoutExpired:
         raise ErroDeMidia("O ffmpeg passou de %ds medindo. Arquivo grande "
                           "demais ou travado." % timeout)
@@ -116,6 +120,145 @@ def ler_audio(video, ffmpeg=None):
         "-af", "volumedetect", "-vn", "-f", "null", "-",
     ])
     return saida + erro
+
+
+# ------------------------------------------------- medir, a passada fundida
+#
+# Os quatro leitores acima sao a primeira geracao: cada um decodifica o video
+# de novo, e juntos guardam quatro numeros. Os dois abaixo sao a segunda —
+# UMA passada de video e uma de audio, devolvendo a serie inteira no tempo.
+#
+# Medido nesta maquina em 03/09/2026, num video de 1080x1920 e 50,7s:
+#
+#     `signalstats` a taxa cheia .................... 47,2s  (0,93x!)
+#     `ler_cortes` sozinho, como esta acima .......... 6,5s
+#     a passada fundida abaixo ....................... 9,6s
+#     `ler_som` abaixo ............................... 0,5s
+#
+# As tres passadas de hoje somam ~14,5s. A fundida custa 9,6s e devolve cem
+# vezes mais dado. Nao e otimizacao: e que decodificar tres vezes o mesmo
+# arquivo para olhar coisas diferentes sempre foi o desperdicio.
+
+FPS_DE_AMOSTRA = 2       # a grade da serie densa, em quadros por segundo
+
+# O limiar do `scdet` e um PISO DE CAPTURA, nao um julgamento — e a diferenca
+# importa mais do que parece.
+#
+# Medido em 03/09/2026 no post `Dcb-ryZBmwe` (57,9s), variando so o limiar:
+#
+#     threshold=10 -> 17 cortes        threshold=24 ->  5
+#     threshold=14 ->  9 cortes        threshold=30 ->  1
+#     threshold=18 ->  8 cortes        (`select=scene` a 0.3, em 02/09: 11)
+#
+# A curva e ingreme: entre 10 e 14 a contagem cai pela metade. Ou seja, "cortes
+# por minuto" e muito mais sensivel ao limiar do que o numero sozinho deixa
+# parecer, e publicar um sem o outro seria esconder isso.
+#
+# Por isso o piso fica baixo e a FORCA de cada corte e guardada junto: apertar
+# o criterio depois vira `WHERE forca >= 14`, sem decodificar nada de novo. O
+# contrario — afrouxar depois de ter jogado fora os candidatos fracos — exigiria
+# ler os 15 videos outra vez. Guardar o fraco e barato; readquiri-lo, nao.
+#
+# CUIDADO: a escala do `scdet` e 0..100 e a do `select=scene` e 0..1. As
+# contagens de 02/09 NAO sao comparaveis com estas (a razao medida nos 15 foi
+# de 1,00 a 1,55, mediana 1,06). E para isso que existe a versao da medicao.
+LIMIAR_DO_SCDET = 10.0
+SILENCIO_DB = -40.0      # abaixo disto, e pausa
+SILENCIO_MINIMO_S = 0.3  # pausa mais curta que isto e respiracao, nao silencio
+
+
+def ler_fundido(video, ffmpeg=None, fps=FPS_DE_AMOSTRA,
+                limiar=LIMIAR_DO_SCDET):
+    """Uma passada so, dois ramos. Devolve (texto dos eventos, texto da serie).
+
+    O `split` divide a decodificacao em dois caminhos que querem taxas
+    diferentes:
+
+    - **ramo cheio**, todo quadro: `scdet` (corte, com a FORCA dele — coisa que
+      o `select='gt(scene,..)'` nao da), `blackdetect` e `freezedetect`. Corte
+      so aparece na taxa cheia; a 2 quadros por segundo, metade some.
+    - **ramo leve**, a `fps`: `cropdetect` e `signalstats`. O `signalstats` na
+      taxa cheia custa 47s por video — cinco vezes a passada inteira — e nao
+      responde nada que a 2 por segundo ja nao responda.
+
+    **Cada ramo escreve no seu arquivo, nao os dois no stdout.** Os dois
+    `metadata=print` correm em paralelo, e um bloco `frame:` de um ramo pode
+    ser partido no meio pelo outro. Ninguem repara enquanto nao repara — e ai o
+    brilho de um quadro fica pendurado no instante errado.
+
+    Os arquivos sao citados pelo nome puro, com o ffmpeg rodando de dentro da
+    pasta. Caminho absoluto do Windows quebra o filtro no dois-pontos de `C:`,
+    **mesmo escapado** — o mesmo problema que `editar._bloco_de_texto` ja
+    resolve assim para a fonte.
+    """
+    executavel = ffmpeg or achar_ffmpeg()
+    pasta = Path(tempfile.mkdtemp(prefix="medir-"))
+    try:
+        corrente = (
+            "[0:v]split=2[cheia][leve];"
+            "[cheia]scdet=threshold=%s,blackdetect=d=0.1,freezedetect=d=0.5,"
+            "metadata=print:file=eventos.txt[a];"
+            "[leve]fps=%s,cropdetect,signalstats,"
+            "metadata=print:file=serie.txt[b]"
+        ) % (limiar, fps)
+
+        _, erro = _rodar([
+            executavel, "-hide_banner", "-nostats",
+            "-i", str(Path(video).resolve()),
+            "-filter_complex", corrente,
+            "-map", "[a]", "-f", "null", "-",
+            "-map", "[b]", "-f", "null", "-",
+        ], cwd=pasta)
+
+        # O stderr vai junto com os eventos: `blackdetect` escreve metadata E
+        # log, e alguns builds so dao o log.
+        return _ler_texto(pasta / "eventos.txt") + erro, \
+            _ler_texto(pasta / "serie.txt")
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+def ler_som(video, ffmpeg=None):
+    """A curva do audio no tempo. Vazio quando o video e mudo.
+
+    Tres medidas na mesma corrente, e a ordem importa:
+
+    - `volumedetect` fica na frente e **continua igual ao que sempre foi**, para
+      os 15 videos medidos em 02/09 seguirem comparaveis com os proximos.
+    - `ebur128=metadata=1` da a sonoridade momentanea a cada 100ms — a CURVA.
+    - `silencedetect` acha as pausas.
+
+    Por que a curva importa se o volume medio nao importa: o CLAUDE.md registra
+    que o volume medio e artefato do Instagram (variou 1,6 dB em 15 videos de 4
+    perfis, o que nenhum grupo de gente faz por escolha). Isso continua valendo.
+    Mas normalizacao de plataforma e um ganho GLOBAL, e ganho global nao mexe na
+    forma da curva: onde esta o pico, onde esta a pausa, se o audio sobe antes
+    ou depois do corte. Isso e de quem editou, e nunca foi medido aqui.
+    """
+    executavel = ffmpeg or achar_ffmpeg()
+    if not tem_audio(video, executavel):
+        return ""
+    saida, erro = _rodar([
+        executavel, "-hide_banner", "-nostats",
+        "-i", str(video),
+        "-af", "volumedetect,ebur128=metadata=1,"
+               "silencedetect=n=%sdB:d=%s,ametadata=print:file=-"
+               % (SILENCIO_DB, SILENCIO_MINIMO_S),
+        "-vn", "-f", "null", "-",
+    ])
+    return saida + erro
+
+
+def _ler_texto(arquivo):
+    """O que o `metadata=print` deixou no arquivo. Ausente vira vazio.
+
+    Ausente nao e erro: video mudo nao gera evento de audio, e video de um
+    quadro so nao gera serie.
+    """
+    try:
+        return arquivo.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def ler_ficha(video, ffmpeg=None):

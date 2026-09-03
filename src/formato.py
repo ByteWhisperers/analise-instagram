@@ -188,6 +188,261 @@ def montar(texto_da_ficha, texto_dos_cortes, texto_da_imagem, texto_do_audio):
     return perfil
 
 
+# ------------------------------------------------ a serie e os eventos
+#
+# Tudo acima devolve o RESUMO de um video: quantos cortes, o brilho mediano, o
+# volume medio. Foi assim ate 03/09/2026, e escondia o desperdicio: os
+# instantes de cada corte eram calculados e jogados fora, a serie de brilho era
+# lida inteira e reduzida a mediana, e dos 29 campos que o `signalstats` emite
+# por quadro o modulo usava 2.
+#
+# Resumo responde "este video corta 10 vezes por minuto". Nunca vai responder
+# "o corte cai em cima da palavra ou no silencio", porque essa pergunta precisa
+# do INSTANTE — e `transcript_words` guarda o instante da fala desde a
+# migration 002. Faltava o outro lado.
+#
+# Daqui saem duas listas, e elas sao coisas diferentes de proposito:
+#
+#   `serie`   e DENSA e tem GRADE: uma linha a cada 1/fps segundos, sempre.
+#   `eventos` e ESPARSO e nao tem grade: dois eventos podem cair no mesmo
+#             instante (texto entrando em cima e embaixo), e um corte nao tem
+#             duracao enquanto um silencio tem.
+
+
+_CABECALHO = re.compile(r"^frame:\d+\s+pts:\S+\s+pts_time:(-?[0-9.]+)", re.M)
+
+# Os 8 do `signalstats` que tem pergunta atras. Ele emite 29; os outros 21
+# continuam sem uso porque ninguem precisa deles ainda. O ponto nao e acumular:
+# e que estes 6 a mais do que antes saem da MESMA decodificacao, de graca.
+_CAMPOS_DA_SERIE = (
+    ("brilho", "lavfi.signalstats.YAVG"),        # 0..255
+    ("brilho_baixo", "lavfi.signalstats.YLOW"),  # o preto real da cena
+    ("brilho_alto", "lavfi.signalstats.YHIGH"),  # com o de baixo, o contraste
+    ("saturacao", "lavfi.signalstats.SATAVG"),
+    ("matiz", "lavfi.signalstats.HUEMED"),
+    # YDIF/UDIF/VDIF: quanto este quadro difere do ANTERIOR. Movimento, de
+    # graca. CUIDADO: como o `fps` vem antes do `signalstats` na corrente, o
+    # "anterior" e a amostra anterior, nao o quadro anterior do video. A 2 por
+    # segundo, `movimento` e a mudanca em 500ms — e por isso a grade tem de
+    # ficar registrada junto da serie, senao duas medicoes com fps diferente
+    # viram numeros incomparaveis com a mesma cara.
+    ("movimento", "lavfi.signalstats.YDIF"),
+    ("movimento_u", "lavfi.signalstats.UDIF"),
+    ("movimento_v", "lavfi.signalstats.VDIF"),
+)
+
+# Abaixo disto o `ebur128` ainda esta se enchendo, ou o trecho e mudo. Entra
+# como piso para nao envenenar a mediana: os primeiros quadros saem a -120 dB.
+_PISO_DE_SONORIDADE = -70.0
+# Um pico e um maximo local pelo menos isto acima da mediana DO PROPRIO VIDEO.
+# Relativo, nunca absoluto — o volume absoluto e artefato do Instagram.
+_PICO_ACIMA_DA_MEDIANA_DB = 3.0
+
+
+def _blocos(texto):
+    """A saida do `metadata=print` em (instante_s, {chave: valor}).
+
+    O formato e um cabecalho `frame:N pts:X pts_time:T` seguido das linhas
+    `lavfi.alguma.coisa=valor` daquele quadro. Ler por bloco, e nao por
+    `findall` no texto inteiro, e o que mantem cada medida presa ao seu
+    instante — que e o unico motivo de tudo isto existir.
+    """
+    blocos = []
+    instante = None
+    campos = {}
+    for linha in (texto or "").splitlines():
+        achado = _CABECALHO.match(linha)
+        if achado:
+            if instante is not None:
+                blocos.append((instante, campos))
+            instante = float(achado.group(1))
+            campos = {}
+        elif instante is not None:
+            limpa = linha.strip()
+            if limpa.startswith("lavfi.") and "=" in limpa:
+                chave, _, valor = limpa.partition("=")
+                campos[chave] = valor
+    if instante is not None:
+        blocos.append((instante, campos))
+    return blocos
+
+
+def _decimal(campos, chave):
+    """O campo como numero, ou None. Ausente e None, nunca 0."""
+    try:
+        return float(campos[chave])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _ms(segundos):
+    return int(round(segundos * 1000))
+
+
+def curva_de_som(texto):
+    """A sonoridade momentanea do `ebur128`, em (instante_s, LUFS).
+
+    E a forma do audio no tempo. O volume MEDIO continua sendo artefato do
+    Instagram — variou 1,6 dB em 15 videos de 4 perfis, medido em 02/09 —, mas
+    normalizacao de plataforma e ganho global, e ganho global nao mexe na forma.
+    """
+    curva = []
+    for instante, campos in _blocos(texto):
+        momentanea = _decimal(campos, "lavfi.r128.M")
+        if momentanea is not None:
+            curva.append((instante, momentanea))
+    return curva
+
+
+def serie(texto_da_serie, texto_do_som=None):
+    """A serie densa: uma linha por instante amostrado.
+
+    A sonoridade entra aqui, e nao numa serie propria, porque imagem e som
+    passam a dividir a mesma grade — e sem grade comum nao da para perguntar se
+    o audio sobe antes ou depois do corte.
+
+    As duas medidas chegam em passos diferentes (o `ebur128` fala a cada 100ms,
+    a imagem a cada 500ms). Cada amostra fica com a **mediana** da sonoridade
+    da sua janela: mediana e nao media porque os primeiros quadros do `ebur128`
+    saem a -120 dB enquanto ele se enche, e uma media arrastaria a amostra
+    inteira para o poco.
+    """
+    curva = curva_de_som(texto_do_som)
+    amostras = []
+    for instante, campos in _blocos(texto_da_serie):
+        if not any(chave in campos for _, chave in _CAMPOS_DA_SERIE):
+            continue
+        amostra = {"instante_ms": _ms(instante)}
+        for nome, chave in _CAMPOS_DA_SERIE:
+            amostra[nome] = _decimal(campos, chave)
+        amostras.append(amostra)
+
+    _colar_sonoridade(amostras, curva)
+    return amostras
+
+
+def _colar_sonoridade(amostras, curva):
+    """Poe a sonoridade de cada janela na amostra dela. Altera no lugar."""
+    if not amostras:
+        return
+    for indice, amostra in enumerate(amostras):
+        inicio = amostra["instante_ms"]
+        # A janela vai ate a proxima amostra. Na ultima, usa o passo anterior —
+        # assumir um passo fixo seria assumir a grade em vez de a ler.
+        if indice + 1 < len(amostras):
+            fim = amostras[indice + 1]["instante_ms"]
+        elif indice > 0:
+            fim = inicio + (inicio - amostras[indice - 1]["instante_ms"])
+        else:
+            fim = inicio + 1000
+        dentro = [valor for instante, valor in curva
+                  if inicio <= _ms(instante) < fim and valor > _PISO_DE_SONORIDADE]
+        amostra["sonoridade"] = round(mediana(dentro), 2) if dentro else None
+
+
+def eventos(texto_dos_eventos, texto_do_som=None):
+    """Os eventos esparsos: o que aconteceu, e quando.
+
+    `fim_ms` None e evento instantaneo — um corte nao tem duracao. None, nunca
+    0: zero afirmaria que comecou e terminou no milissegundo zero.
+    """
+    achados = []
+    achados.extend(_cortes_e_paradas(texto_dos_eventos))
+    achados.extend(_silencios(texto_do_som))
+    achados.extend(_picos(curva_de_som(texto_do_som)))
+    achados.sort(key=lambda evento: (evento["inicio_ms"], evento["tipo"]))
+    return achados
+
+
+def _cortes_e_paradas(texto):
+    """Corte, tela preta e quadro congelado — os tres vem do ramo de taxa cheia."""
+    achados = []
+    abertos = {}
+    for instante, campos in _blocos(texto):
+        # O `scdet` marca `lavfi.scd.time` SO nos quadros em que detectou corte,
+        # mas emite `mafd` e `score` em todos. E o `score` que ele compara com o
+        # limiar, entao e ele que vira a forca — o `select='gt(scene,..)'` de
+        # antes nao dava forca nenhuma, so o "houve".
+        if "lavfi.scd.time" in campos:
+            achados.append({
+                "tipo": "corte",
+                "inicio_ms": _ms(_decimal(campos, "lavfi.scd.time") or instante),
+                "fim_ms": None,
+                "forca": _decimal(campos, "lavfi.scd.score"),
+            })
+
+        for chave_inicio, chave_fim, tipo in (
+                ("lavfi.black_start", "lavfi.black_end", "preto"),
+                ("lavfi.freezedetect.freeze_start",
+                 "lavfi.freezedetect.freeze_end", "congelado")):
+            comecou = _decimal(campos, chave_inicio)
+            if comecou is not None:
+                abertos[tipo] = comecou
+            terminou = _decimal(campos, chave_fim)
+            if terminou is not None:
+                achados.append({
+                    "tipo": tipo,
+                    "inicio_ms": _ms(abertos.pop(tipo, terminou)),
+                    "fim_ms": _ms(terminou),
+                    "forca": None,
+                })
+
+    # Trecho que comecou e nunca fechou vai ate o fim do video: o ffmpeg nao
+    # emite o `end` quando o arquivo acaba dentro dele. Descartar seria perder
+    # justamente o congelamento final que segura o loop.
+    for tipo, comecou in abertos.items():
+        achados.append({"tipo": tipo, "inicio_ms": _ms(comecou),
+                        "fim_ms": None, "forca": None})
+    return achados
+
+
+def _silencios(texto):
+    """As pausas do `silencedetect`. A forca e o dB do limiar usado."""
+    achados = []
+    aberto = None
+    for instante, campos in _blocos(texto):
+        comecou = _decimal(campos, "lavfi.silence_start")
+        if comecou is not None:
+            aberto = comecou
+        terminou = _decimal(campos, "lavfi.silence_end")
+        if terminou is not None:
+            achados.append({
+                "tipo": "silencio",
+                "inicio_ms": _ms(aberto if aberto is not None else terminou),
+                "fim_ms": _ms(terminou),
+                "forca": _decimal(campos, "lavfi.silence_duration"),
+            })
+            aberto = None
+    if aberto is not None:
+        achados.append({"tipo": "silencio", "inicio_ms": _ms(aberto),
+                        "fim_ms": None, "forca": None})
+    return achados
+
+
+def _picos(curva):
+    """Os maximos locais da sonoridade, medidos contra o PROPRIO video.
+
+    O limiar e relativo de proposito. Um alvo absoluto de dB seria lavar a
+    normalizacao do Instagram como se fosse escolha de quem editou — o erro que
+    o CLAUDE.md ja registra e que `sugerir()` evita.
+    """
+    uteis = [(instante, valor) for instante, valor in curva
+             if valor > _PISO_DE_SONORIDADE]
+    if len(uteis) < 3:
+        return []
+
+    alvo = mediana([valor for _, valor in uteis]) + _PICO_ACIMA_DA_MEDIANA_DB
+    achados = []
+    for indice in range(1, len(uteis) - 1):
+        instante, valor = uteis[indice]
+        anterior = uteis[indice - 1][1]
+        seguinte = uteis[indice + 1][1]
+        if valor >= alvo and valor >= anterior and valor > seguinte:
+            achados.append({"tipo": "pico", "inicio_ms": _ms(instante),
+                            "fim_ms": None, "forca": round(valor, 2)})
+    return achados
+
+
 def _tem_tarja(ficha_, recorte):
     """O video tem barra preta em volta? Tolerancia de 8px para compressao.
 

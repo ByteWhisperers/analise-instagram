@@ -428,6 +428,48 @@ conferir_que("com alvo numerico", gerado["cor"]["brilho_alvo"] > 0)
 conferir_que("e NAO tem alvo de audio", "audio" not in gerado)
 
 
+print("\n=== cada template tem a sua pasta de saida ===")
+# Estas conferencias existem por causa de um erro real: a saida era uma so, a
+# rodada seguinte apagava a anterior, e os videos entregues foram os do template
+# errado. Se alguem "simplificar" isto de volta para uma pasta fixa, cai aqui.
+
+BASE = Path("saida/editados")
+
+conferir("o nome do template vira a pasta",
+         editar.pasta_do_template({"nome": "desfoque"}, BASE),
+         BASE / "desfoque")
+conferir_que(
+    "dois templates NAO dividem pasta",
+    editar.pasta_do_template({"nome": "desfoque"}, BASE)
+    != editar.pasta_do_template({"nome": "receitas"}, BASE))
+
+# O nome vem de dentro do template, nao do nome do arquivo — e e o mesmo que ja
+# vai para o relatorio.json, senao a pasta e o relatorio discordariam.
+conferir("usa o `nome` de dentro, nao o do arquivo (padrao.json)",
+         editar.pasta_do_template(editar.carregar_template("padrao"), BASE),
+         BASE / "meme-branco")
+
+# Template e arquivo que o usuario escreve. Nome com barra ou dois-pontos nao
+# pode escapar da base — no Windows `C:` numa pasta nao da erro, da estranheza.
+conferir("barra no nome nao vira subpasta",
+         editar.pasta_do_template({"nome": "a/b"}, BASE), BASE / "a-b")
+conferir("dois-pontos e ponto viram traco",
+         editar.pasta_do_template({"nome": "C:algo.v2"}, BASE), BASE / "C-algo-v2")
+conferir("subir de pasta nao cola",
+         editar.pasta_do_template({"nome": "../fora"}, BASE), BASE / "fora")
+conferir("espaco vira traco",
+         editar.pasta_do_template({"nome": "meu estilo"}, BASE),
+         BASE / "meu-estilo")
+conferir("acento sobrevive (isalnum aceita)",
+         editar.pasta_do_template({"nome": "padrão"}, BASE), BASE / "padrão")
+
+# Nome ausente ou que nao sobra nada da limpeza nao pode virar a propria base —
+# escrever direto em `saida/editados` e justamente o que esta correcao desfaz.
+for vazio in ({}, {"nome": None}, {"nome": "   "}, {"nome": "///"}):
+    conferir("sem nome utilizavel cai em sem-nome (%r)" % vazio,
+             editar.pasta_do_template(vazio, BASE), BASE / "sem-nome")
+
+
 shutil.rmtree(TRABALHO, ignore_errors=True)
 shutil.rmtree(PASTA, ignore_errors=True)
 shutil.rmtree(SAIDA, ignore_errors=True)

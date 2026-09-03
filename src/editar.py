@@ -90,6 +90,33 @@ def carregar_template(nome):
         return json.load(aberto)
 
 
+def pasta_do_template(template, base):
+    """Onde a saida deste template mora: `<base>/<nome do template>/`.
+
+    Existe por causa de um erro real, em 02/09/2026. A saida era `saida/editados`
+    para todo mundo, e cada rodada apagava a anterior: renderizei as cobaias em
+    `desfoque`, rodei de novo com o template `receitas` (que usa `preencher`),
+    e entreguei as de `preencher` dizendo que eram as de desfoque. Quem percebeu
+    foi ele, nao eu.
+
+    Separar por template, e nao por `--saida` na linha de comando, porque
+    comparar dois estilos do mesmo material e o uso pretendido de ter mais de um
+    template — e nesse uso a flag e justamente a coisa que se esquece de passar.
+
+    O nome vem do `nome` de dentro do template, o mesmo que ja vai para o
+    `relatorio.json`, e nao do nome do arquivo: `--template` aceita caminho para
+    um json qualquer, e dois caminhos diferentes podem carregar o mesmo estilo.
+
+    O nome e limpo antes de virar pasta. Template e arquivo que o usuario
+    escreve, e `nome` com barra ou dois-pontos viraria caminho fora da base — no
+    Windows, `C:` num nome de pasta nao da erro, da comportamento estranho.
+    """
+    nome = (template.get("nome") or "").strip()
+    limpo = "".join(letra if (letra.isalnum() or letra in "-_") else "-"
+                    for letra in nome).strip("-")
+    return Path(base) / (limpo or "sem-nome")
+
+
 # ------------------------------------------------------------ filtros
 
 
@@ -550,7 +577,7 @@ def ler_argumentos():
 def rodar_pasta(args, template, ffmpeg):
     """O modo pasta, de ponta a ponta. Devolve o codigo de saida do processo."""
     pasta = Path(args.pasta)
-    pasta_saida = config.SAIDA / "editados"
+    pasta_saida = pasta_do_template(template, config.SAIDA / "editados")
 
     videos = listar_videos(pasta)
     if not videos:
@@ -624,7 +651,7 @@ def main():
         print("\n%s\n" % erro, file=sys.stderr)
         return 1
 
-    pasta_saida = config.SAIDA / "editados"
+    pasta_saida = pasta_do_template(template, config.SAIDA / "editados")
 
     if args.pasta is not None:
         try:

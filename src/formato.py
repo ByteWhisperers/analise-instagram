@@ -28,10 +28,24 @@ import re
 PRODUTOR = "ffmpeg"
 VERSAO = "formato-v1"
 
+# A versao da decomposicao. Separada da de cima de proposito: os 15 videos
+# medidos em 02/09 com `formato-v1` continuam no banco, e as contagens de corte
+# das duas NAO sao comparaveis — o `select=scene` usa escala 0..1 e o `scdet`
+# usa 0..100 (razao medida nos 15: de 1,00 a 1,55, mediana 1,06). Sobrescrever
+# a versao antiga apagaria a unica prova de que a mudanca aconteceu.
+VERSAO_DA_DECOMPOSICAO = "decomposicao-v1"
+
 _CENA = re.compile(r"pts_time:([0-9.]+)")
 _YAVG = re.compile(r"lavfi\.signalstats\.YAVG=([0-9.]+)")
 _SATAVG = re.compile(r"lavfi\.signalstats\.SATAVG=([0-9.]+)")
 _CROP = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
+# A mesma medida pela metadata, que e por onde ela chega na passada fundida.
+# O `=` logo depois da letra e o que separa `x=4` de `x1=0` e `x2=1079`, que o
+# mesmo filtro tambem emite.
+_CROP_W = re.compile(r"lavfi\.cropdetect\.w=(\d+)")
+_CROP_H = re.compile(r"lavfi\.cropdetect\.h=(\d+)")
+_CROP_X = re.compile(r"lavfi\.cropdetect\.x=(\d+)")
+_CROP_Y = re.compile(r"lavfi\.cropdetect\.y=(\d+)")
 _VOLUME_MEDIO = re.compile(r"mean_volume:\s*(-?[0-9.]+) dB")
 _VOLUME_PICO = re.compile(r"max_volume:\s*(-?[0-9.]+) dB")
 _LARGURA = re.compile(r"^width=(\d+)", re.M)
@@ -143,13 +157,7 @@ def imagem(texto):
     luz = _numeros(_YAVG, texto)
     cor = _numeros(_SATAVG, texto)
 
-    tarja = None
-    achados = _CROP.findall(texto or "")
-    if achados:
-        # O ultimo e o mais confiavel: o cropdetect vai apertando o recorte
-        # conforme ve mais quadros.
-        largura, altura, x, y = (int(n) for n in achados[-1])
-        tarja = {"largura": largura, "altura": altura, "x": x, "y": y}
+    tarja = _recorte(texto)
 
     return {
         "brilho": round(mediana(luz), 1) if luz else None,
@@ -158,6 +166,39 @@ def imagem(texto):
         "quadros_lidos": len(luz),
         "recorte_util": tarja,
     }
+
+
+def _recorte(texto):
+    """O recorte util do `cropdetect`, nas DUAS formas que ele escreve.
+
+    O filtro fala por dois canais, e qual deles chega depende de quem chamou:
+
+    - a linha de log `crop=1072:1920:4:0`, que vai para o **stderr**. E a forma
+      que `ler_imagem` sempre devolveu, porque ela concatena stdout e stderr;
+    - a metadata `lavfi.cropdetect.w/h/x/y`, que vai para o **stdout** com o
+      `metadata=print`. E a unica que chega na passada fundida, onde cada ramo
+      escreve no seu proprio arquivo e o stderr fica com os eventos.
+
+    Ler so a primeira fez a tarja sumir de 15 videos medidos em 03/09 — o
+    relatorio dizia "0 com, 0 sem" onde antes dizia "0 com, 15 sem", que e
+    exatamente a confusao entre zero e nao sei que este arquivo inteiro combate.
+
+    Em ambos os casos vale o ULTIMO: o cropdetect vai apertando o recorte
+    conforme ve mais quadros.
+    """
+    achados = _CROP.findall(texto or "")
+    if achados:
+        largura, altura, x, y = (int(n) for n in achados[-1])
+        return {"largura": largura, "altura": altura, "x": x, "y": y}
+
+    larguras = _numeros(_CROP_W, texto)
+    alturas = _numeros(_CROP_H, texto)
+    if not larguras or not alturas:
+        return None
+    xs = _numeros(_CROP_X, texto)
+    ys = _numeros(_CROP_Y, texto)
+    return {"largura": int(larguras[-1]), "altura": int(alturas[-1]),
+            "x": int(xs[-1]) if xs else 0, "y": int(ys[-1]) if ys else 0}
 
 
 def audio(texto):
@@ -441,6 +482,86 @@ def _picos(curva):
             achados.append({"tipo": "pico", "inicio_ms": _ms(instante),
                             "fim_ms": None, "forca": round(valor, 2)})
     return achados
+
+
+def resumo(texto_da_ficha, texto_da_serie, texto_do_som, amostras, achados):
+    """O rollup da decomposicao, para `content_analyses`.
+
+    Mesma forma que `montar()` devolve, de proposito: `sugerir()` e
+    `perfil_do_conjunto()` continuam funcionando sem saber que a fonte mudou.
+    O que muda e de ONDE cada numero vem — os cortes saem da lista de eventos,
+    e nao de um regex sobre `pts_time`, porque na passada fundida todo quadro
+    tem `pts_time` e contar isso daria mil cortes num video de dez.
+
+    O resumo continua existindo depois da serie porque sao coisas diferentes:
+    a serie e a evidencia, isto e a leitura dela. Uma linha por video responde
+    "quanto este perfil corta"; a serie responde "quando".
+    """
+    dados = ficha(texto_da_ficha)
+    duracao = dados.get("duracao_s")
+
+    # `imagem()` e reaproveitada inteira: `cropdetect` e `signalstats` estao no
+    # mesmo ramo leve, e o regex de YAVG/SATAVG nao mudou.
+    quadro = imagem(texto_da_serie)
+
+    movimentos = [a["movimento"] for a in (amostras or [])
+                  if a.get("movimento") is not None]
+    sons = [a["sonoridade"] for a in (amostras or [])
+            if a.get("sonoridade") is not None]
+
+    perfil = {
+        "versao": VERSAO_DA_DECOMPOSICAO,
+        "ficha": dados,
+        "cortes": _cortes_dos_eventos(achados, duracao),
+        "imagem": quadro,
+        "audio": audio(texto_do_som),
+        "movimento": {
+            "mediano": round(mediana(movimentos), 2) if movimentos else None,
+            "pico": round(max(movimentos), 2) if movimentos else None,
+        },
+        # A FORMA do audio, que o volume medio nao da. O volume medio continua
+        # sendo artefato do Instagram; a faixa entre o trecho mais baixo e o
+        # mais alto e de quem editou.
+        "dinamica_db": (round(max(sons) - min(sons), 1)
+                        if len(sons) > 1 else None),
+        "amostras": len(amostras or []),
+        "eventos": _contar_por_tipo(achados),
+    }
+    perfil["tem_tarja"] = _tem_tarja(dados, quadro.get("recorte_util"))
+    return perfil
+
+
+def _cortes_dos_eventos(achados, duracao_s=None):
+    """Os mesmos quatro numeros de `cortes()`, mas vindos da lista de eventos.
+
+    `segundos_por_corte` continua sendo a **mediana do intervalo**, e nao a
+    duracao dividida pelo numero: a divisao mente quando o video tem uma rajada
+    de cortes no comeco e depois fica parado — comum em receita, e justamente
+    onde a rajada e o gancho.
+    """
+    tempos = sorted(e["inicio_ms"] / 1000.0 for e in (achados or [])
+                    if e.get("tipo") == "corte")
+    intervalos = [b - a for a, b in zip(tempos, tempos[1:])]
+
+    por_minuto = None
+    if duracao_s and duracao_s > 0:
+        por_minuto = round(len(tempos) * 60.0 / duracao_s, 1)
+
+    return {
+        "quantos": len(tempos),
+        "por_minuto": por_minuto,
+        "segundos_por_corte": round(mediana(intervalos), 2) if intervalos else None,
+        "primeiro_em_s": round(tempos[0], 2) if tempos else None,
+    }
+
+
+def _contar_por_tipo(achados):
+    """Quantos eventos de cada tipo. Tipo sem nenhum simplesmente nao aparece."""
+    contagem = {}
+    for evento in (achados or []):
+        tipo = evento.get("tipo")
+        contagem[tipo] = contagem.get(tipo, 0) + 1
+    return contagem
 
 
 def _tem_tarja(ficha_, recorte):

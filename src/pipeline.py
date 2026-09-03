@@ -23,6 +23,7 @@ import json
 import shutil
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -37,7 +38,7 @@ import formato
 import midia
 from downloader import YtDlpDownloader
 from repos import (analyses, consultas, contents, costs, jobs, media, metrics,
-                   niches, observacoes, profiles)
+                   niches, observacoes, profiles, visao)
 from storage import LocalStorage
 
 TIPO_DOWNLOAD = "video_download"
@@ -968,17 +969,34 @@ def baixar(cfg, limite=None, concorrencia=None, tentar_de_novo=False):
 # ----------------------------------------------------------------- 4. status
 
 
-def medir(cfg, limite=None, refazer=False, sugerir=None):
-    """Le os videos ja baixados com o ffmpeg e grava COMO eles sao construidos.
+def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
+          comparar=None):
+    """Le os videos baixados com o ffmpeg e grava COMO eles sao construidos.
 
     Esta etapa existe porque o banco sabia muito sobre a linguagem do nicho e
     nada sobre o video. `term_observations` tinha 27 mil linhas e
     `content_analyses` estava vazia — dava para dizer que palavra a tribo usa,
     nao dava para dizer se ela corta a cada 3 ou a cada 15 segundos.
 
+    Desde 03/09/2026 ela grava em dois lugares, e a diferenca importa:
+
+    - a EVIDENCIA vai para `video_samples` e `video_events` — o brilho de cada
+      instante e o instante de cada corte;
+    - a LEITURA vai para `content_analyses`, uma linha por video, como antes.
+
+    Ate aqui so a leitura era guardada, e por isso "o corte cai na palavra ou no
+    silencio?" era pergunta impossivel: a resposta precisa do instante, e o
+    instante era calculado e jogado fora em toda rodada.
+
     Nao gasta um centavo: ffmpeg e ffprobe rodam locais.
     """
+    if comparar:
+        with db.conectar(cfg) as cx:
+            return _comparar_produtores(cx, comparar)
+
     limite = limite or 200
+    fps = fps or midia.FPS_DE_AMOSTRA
+    versao = formato.VERSAO_DA_DECOMPOSICAO
     _titulo("4. Medicao do formato")
 
     try:
@@ -988,64 +1006,126 @@ def medir(cfg, limite=None, refazer=False, sugerir=None):
         return 1
 
     medidos = falharam = sem_arquivo = 0
+    amostras_totais = eventos_totais = 0
 
     with db.conectar(cfg) as cx:
         if refazer:
-            fila = [{"content_id": l[0], "codigo": l[1]} for l in cx.execute(
-                "SELECT id, platform_content_id FROM contents "
-                "WHERE content_type IN ('reel','video') "
-                "ORDER BY published_at DESC NULLS LAST LIMIT %s", (limite,))]
+            fila = [{"conteudo_id": l[0], "codigo": l[1], "caminho": l[2]}
+                    for l in cx.execute(
+                        "SELECT c.id, c.platform_content_id, m.storage_key "
+                        "FROM contents c JOIN media_assets m "
+                        "  ON m.content_id = c.id AND m.asset_type = 'video' "
+                        "WHERE c.content_type IN ('reel','video') "
+                        "ORDER BY c.published_at DESC NULLS LAST LIMIT %s",
+                        (limite,))]
         else:
-            fila = analyses.sem_analise(cx, modelo=formato.PRODUTOR, limite=limite)
+            fila = visao.sem_medicao(cx, formato.PRODUTOR, versao, limite)
 
         if not fila:
             _linha("Nada novo para medir. Use --refazer para medir tudo de novo.")
             return 0
 
-        _linha("%d video(s) na fila.\n" % len(fila))
+        _linha("%d video(s) na fila, a %s amostra(s) por segundo.\n"
+               % (len(fila), fps))
 
         for indice, item in enumerate(fila, start=1):
-            caminho = media.caminho_do_video(cx, item["content_id"])
+            caminho = item.get("caminho")
             if not caminho or not Path(caminho).is_file():
                 _linha("(%d/%d) %s — sem arquivo em disco, pulando"
                        % (indice, len(fila), item["codigo"]))
                 sem_arquivo += 1
                 continue
 
+            comecou = time.time()
             try:
-                perfil = formato.montar(
-                    midia.ler_ficha(caminho, ffmpeg),
-                    midia.ler_cortes(caminho, ffmpeg),
-                    midia.ler_imagem(caminho, ffmpeg),
-                    midia.ler_audio(caminho, ffmpeg))
+                texto_da_ficha = midia.ler_ficha(caminho, ffmpeg)
+                texto_dos_eventos, texto_da_serie = midia.ler_fundido(
+                    caminho, ffmpeg, fps=fps)
+                texto_do_som = midia.ler_som(caminho, ffmpeg)
             except midia.ErroDeMidia as erro:
                 _linha("(%d/%d) %s — FALHOU: %s"
                        % (indice, len(fila), item["codigo"], str(erro)[:160]))
                 falharam += 1
                 continue
 
-            analyses.salvar_do_conteudo(cx, item["content_id"], perfil,
-                                        modelo=formato.PRODUTOR,
-                                        versao=formato.VERSAO)
+            amostras = formato.serie(texto_da_serie, texto_do_som)
+            achados = formato.eventos(texto_dos_eventos, texto_do_som)
+            perfil = formato.resumo(texto_da_ficha, texto_da_serie,
+                                    texto_do_som, amostras, achados)
+            gasto_ms = int((time.time() - comecou) * 1000)
+
+            # A evidencia e a leitura entram no MESMO commit. Separar deixaria o
+            # banco com a serie de um video sem o resumo dele se a luz caisse no
+            # meio — e a luz cai.
+            visao.substituir(
+                cx, item["conteudo_id"], formato.PRODUTOR, versao,
+                amostras=amostras, eventos=achados, fps=fps,
+                duracao_s=perfil["ficha"].get("duracao_s"), gasto_ms=gasto_ms)
+            analyses.salvar_do_conteudo(cx, item["conteudo_id"], perfil,
+                                        modelo=formato.PRODUTOR, versao=versao)
             cx.commit()
+
             medidos += 1
+            amostras_totais += len(amostras)
+            eventos_totais += len(achados)
 
             cortes_ = perfil["cortes"]
-            _linha("(%d/%d) %-14s %-5s %5.1fs  %4s cortes (%s/min)  luz %s"
+            _linha("(%d/%d) %-14s %-5s %5.1fs  %4s cortes (%s/min)  "
+                   "luz %-5s  %3d amostras  %3d eventos  %4.1fs"
                    % (indice, len(fila), item["codigo"],
                       perfil["ficha"]["proporcao"] or "?",
                       perfil["ficha"]["duracao_s"] or 0,
                       cortes_["quantos"], cortes_["por_minuto"],
-                      perfil["imagem"]["brilho"]))
+                      perfil["imagem"]["brilho"], len(amostras), len(achados),
+                      gasto_ms / 1000.0))
 
         _linha("\n%d medido(s), %d sem arquivo, %d falhou(ram)."
                % (medidos, sem_arquivo, falharam))
+        if medidos:
+            _linha("%d amostras e %d eventos gravados — a serie que antes"
+                   " virava uma mediana." % (amostras_totais, eventos_totais))
 
         if medidos or not refazer:
-            perfil = _mostrar_perfil(cx)
+            perfil = _mostrar_perfil(cx, versao)
             if sugerir and perfil and perfil.get("quantos"):
                 _escrever_template(perfil, sugerir)
 
+    return 0
+
+
+def _comparar_produtores(cx, codigo):
+    """Os resumos de um video, lado a lado, um por (produtor, versao).
+
+    Existe porque a escala do corte mudou: o `select=scene` de 02/09 usa 0..1 e
+    o `scdet` usa 0..100, e as contagens NAO sao comparaveis. Ver as duas na
+    mesma tela e o que impede alguem de somar as duas epocas por engano.
+    """
+    linha = cx.execute("SELECT id FROM contents WHERE platform_content_id = %s",
+                       (codigo,)).fetchone()
+    if not linha:
+        _linha("Nao achei o post %s." % codigo)
+        return 1
+
+    resumos = analyses.comparar_modelos(cx, linha[0])
+    if not resumos:
+        _linha("O post %s ainda nao foi medido." % codigo)
+        return 1
+
+    _titulo("Produtores que ja mediram %s" % codigo)
+    _linha("%-10s %-18s %7s %8s %8s %9s"
+           % ("produtor", "versao", "cortes", "/min", "luz", "duracao"))
+    for item in resumos:
+        analise = item["analise"] or {}
+        cortes_ = analise.get("cortes") or {}
+        imagem_ = analise.get("imagem") or {}
+        ficha_ = analise.get("ficha") or {}
+        _linha("%-10s %-18s %7s %8s %8s %9s"
+               % (item.get("modelo") or "?", item.get("versao") or "?",
+                  cortes_.get("quantos"), cortes_.get("por_minuto"),
+                  imagem_.get("brilho"), ficha_.get("duracao_s")))
+    _linha()
+    _linha("As contagens de corte de versoes diferentes NAO sao comparaveis: o")
+    _linha("`select=scene` usa escala 0..1 e o `scdet` usa 0..100.")
     return 0
 
 
@@ -1073,10 +1153,14 @@ def _escrever_template(perfil, nome):
     _linha("  use com:  editar.py --pasta --template %s" % nome)
 
 
-def _mostrar_perfil(cx):
-    """A faixa em que os vencedores vivem. Faixa, nao media."""
+def _mostrar_perfil(cx, versao=None):
+    """A faixa em que os vencedores vivem. Faixa, nao media.
+
+    `versao` filtra o produtor: misturar a medicao de 02/09 com a de 03/09 na
+    mesma faixa somaria duas escalas de corte diferentes.
+    """
     guardados = [linha["analise"] for linha in
-                 analyses.todas_do_modelo(cx, formato.PRODUTOR)]
+                 analyses.todas_do_modelo(cx, formato.PRODUTOR, versao=versao)]
     perfil = formato.perfil_do_conjunto(guardados)
 
     if not perfil.get("quantos"):
@@ -1519,6 +1603,11 @@ def ler_argumentos(argv=None):
                     help="mede de novo o que já foi medido")
     md.add_argument("--sugerir", metavar="NOME",
                     help="escreve templates/NOME.json a partir do que foi medido")
+    md.add_argument("--fps", type=float, default=None,
+                    help="amostras por segundo da série densa (padrão: 2)")
+    md.add_argument("--comparar", metavar="CODIGO",
+                    help="mostra os produtores que já mediram este post, "
+                         "lado a lado, sem medir nada")
 
     sub.add_parser("status", help="onde a esteira está e quanto custou")
 
@@ -1570,7 +1659,8 @@ def main(argv=None):
         if args.comando == "ranking":
             return ranking(cfg, args.nicho, args.limite)
         if args.comando == "medir":
-            return medir(cfg, args.limite, args.refazer, args.sugerir)
+            return medir(cfg, args.limite, args.refazer, args.sugerir,
+                         args.fps, args.comparar)
         if args.comando == "limpar":
             return limpar(cfg, args.transcritos, args.orfas, args.antes_de,
                           args.aplicar)

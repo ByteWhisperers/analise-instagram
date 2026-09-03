@@ -503,6 +503,40 @@ conferir("o trecho preto fecha com inicio e fim",
 conferir("congelado que nunca fechou sobrevive com fim_ms None",
          (achados[2]["inicio_ms"], achados[2]["fim_ms"]), (3000, None))
 
+print("\n=== a tarja, pelos DOIS canais do cropdetect ===")
+
+# O filtro fala por dois canais e o projeto usa os dois. A linha de log vai
+# para o stderr (e o que `ler_imagem` sempre devolveu); a metadata vai para o
+# stdout (e o unico que chega na passada fundida, onde o stderr fica com os
+# eventos). Ler so o primeiro fez a tarja sumir de 15 videos em 03/09: o
+# relatorio dizia "0 com, 0 sem" onde antes dizia "0 com, 15 sem".
+POR_LOG = ("[Parsed_cropdetect_1 @ 000] x1:0 x2:1079 y1:0 y2:1919 w:1072 "
+           "h:1920 x:4 y:0 pts:11 t:5.5 limit:0.094118 crop=1072:1920:4:0")
+POR_METADATA = """frame:11   pts:24000   pts_time:5.5
+lavfi.cropdetect.x1=0
+lavfi.cropdetect.x2=1079
+lavfi.cropdetect.y1=0
+lavfi.cropdetect.y2=1919
+lavfi.cropdetect.w=1072
+lavfi.cropdetect.h=1920
+lavfi.cropdetect.x=4
+lavfi.cropdetect.y=0
+lavfi.signalstats.YAVG=118.2
+"""
+esperado = {"largura": 1072, "altura": 1920, "x": 4, "y": 0}
+conferir("pela linha de log (stderr)", formato.imagem(POR_LOG)["recorte_util"],
+         esperado)
+conferir("pela metadata (stdout)", formato.imagem(POR_METADATA)["recorte_util"],
+         esperado)
+# `x=4` e `x1=0` sao campos diferentes do mesmo filtro. Casar o errado poria a
+# tarja no lugar errado sem dar erro nenhum.
+conferir_que("e `x` nao foi confundido com `x1` nem com `x2`",
+             formato.imagem(POR_METADATA)["recorte_util"]["x"] == 4)
+conferir("sem cropdetect nenhum, e None e nao um recorte inventado",
+         formato.imagem("frame:0    pts:0       pts_time:0\n"
+                        "lavfi.signalstats.YAVG=100.0\n")["recorte_util"], None)
+
+
 print("\n=== o silencio e o pico ===")
 
 SILENCIO = """frame:10   pts:4800    pts_time:1.0

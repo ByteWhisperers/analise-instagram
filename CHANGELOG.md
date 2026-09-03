@@ -4,6 +4,85 @@ Formato: o que mudou no sistema, do mais recente para o mais antigo.
 
 ## [Não lançado]
 
+### 2026-09-03 — a decomposição do vídeo deixou de ser jogada fora
+
+O ffmpeg não é um editor que também mede: ele é um **decompositor**. Vídeo →
+(imagem, áudio) → (quadro, onda) → (pixel, amostra) → número. E o projeto já
+pagava essa decomposição inteira, guardando só o resumo — `formato.cortes()`
+calculava o instante de **cada** corte e devolvia quatro números, `formato.
+imagem()` lia o vídeo inteiro e devolvia a mediana, e dos 29 campos que o
+`signalstats` emite por quadro o módulo usava 2.
+
+Enquanto o instante fosse descartado, *"o corte cai em cima da palavra ou no
+silêncio?"* era pergunta impossível — mesmo com `transcript_words` guardando o
+instante da fala desde a migration 002.
+
+**Três tabelas novas** (`migrations/007_decomposicao.sql`): `video_measurements`
+(o cabeçalho, com a grade declarada), `video_samples` (a série densa) e
+`video_events` (os instantes esparsos). As 22 viraram 25. `content_analyses`
+ficou intocada e virou o *rollup* versionado por produtor — o que finalmente deu
+um chamador a `analyses.comparar_modelos`, escrita e nunca usada.
+
+**Uma passada no lugar de três.** `midia.ler_fundido` divide a decodificação em
+dois ramos com `split`: taxa cheia para `scdet`/`blackdetect`/`freezedetect`, e
+2 por segundo para `cropdetect`/`signalstats`. Medido: 9,6 s contra os ~14,5 s
+das três passadas antigas, com cem vezes mais dado. Mais informação por menos
+CPU, porque decodificar três vezes o mesmo arquivo sempre foi o desperdício.
+
+**Nos 15 vídeos: 2.226 amostras e 1.716 eventos**, onde havia 15 linhas de
+resumo. Só com ffmpeg, sem a visão, são 849.
+
+**A visão em numpy** (`src/quadros.py`): texto na tela por faixa, planos
+repetidos, composição, paleta. Sem opencv, sem pillow, sem scipy, sem modelo —
+`numpy` e `av` já estavam no `.venv` como transitivas do faster-whisper e foram
+promovidos a dependência direta. Nada foi baixado.
+
+**A transcrição voltou a escrever no banco** (T11). `transcrever.py` ainda
+falava com o SQLite que sumiu na migração; agora grava em `transcripts`,
+`transcript_segments` e `transcript_words`. Os 15 vídeos deram 2.831 palavras
+com marca de tempo, a 0,7× a duração — melhor que os 0,9× medidos em 01/09.
+
+**E as perguntas que agora existem.** Cruzando as duas camadas, nos mesmos 15:
+
+- *os 3 primeiros segundos são diferentes do resto do próprio vídeo?* —
+  `receitas` abre **quente** (razão de movimento 1,30 / 1,19 / 0,97) enquanto
+  `receitasaprenda` e `receitasdepai` abrem calmos e escalam (0,42 a 0,92);
+- *o corte cai na palavra ou na pausa?* — `receitasaprenda` corta **em cima da
+  fala** (92%, 82%, 73%), `receitasdepai` corta **na pausa** (19% a 55%).
+
+São dois jeitos opostos de construir, no mesmo nicho, e o sistema não conseguia
+sequer formular a pergunta antes de hoje.
+
+**Três defeitos achados rodando, nenhum visível no código:**
+
+1. o `cropdetect` fala por dois canais — a linha de log no stderr e a metadata
+   no stdout —, e na passada fundida só a metadata chega. O regex conhecia só a
+   forma antiga, e a tarja sumiu de 15 vídeos: o relatório disse "0 com, 0 sem"
+   onde antes dizia "0 com, 15 sem". Só apareceu porque o número foi conferido
+   contra a rodada anterior;
+2. o detector de texto, na primeira versão, acusou texto num vídeo que **não
+   tem texto**. O discriminante que faltava é a persistência, e ele só apareceu
+   medindo o gabarito;
+3. num quadro chapado — cartela, fade para preto — todas as dez faixas valem
+   zero, a mediana vale zero, e a comparação acendia as dez de uma vez. Achado
+   por imagem sintética, que o vídeo real não podia achar.
+
+**O score ganhou sinais de construção, com peso ZERO.** Pesar "corta muito"
+seria afirmar que o traço *causa* desempenho, e ninguém verificou. Em vez disso,
+`desempenho.correlacao_de_construcao()` mede se o traço anda junto com o score
+dentro do grupo — correlação de posto, e o tamanho da amostra ao lado, sempre.
+
+Ver [ADR 008](docs/decisions/008-decomposicao-do-video-como-dado.md).
+
+### 2026-09-03 — cada template escreve na sua própria pasta
+
+`saida/editados/` era uma só, e cada rodada apagava a anterior. Não era incômodo
+teórico: em 02/09 os vídeos entregues foram os do template errado, e quem
+percebeu foi ele. Agora a saída vai sozinha para
+`saida/editados/<nome-do-template>/`. Escolhido em vez de um `--saida` porque
+comparar dois estilos do mesmo material é o uso pretendido de ter mais de um
+template — e nesse uso a flag é a coisa que se esquece de passar.
+
 ### 2026-09-02 — o ffmpeg passou a LER vídeo, e a edição virou dinâmica
 
 Duas coisas, ligadas: o enquadramento ganhou botões, e o banco ganhou a

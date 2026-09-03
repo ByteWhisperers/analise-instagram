@@ -30,7 +30,35 @@ PESOS_PADRAO = {
     "comentario": 0.20,
     "visualizacao": 0.15,
     "recencia": 0.10,
+
+    # Os sinais de CONSTRUCAO entram com peso ZERO, e isso e a decisao — nao um
+    # esquecimento nem um lugar reservado para depois.
+    #
+    # Ate 03/09/2026 o score era 100% metrica de plataforma: curtida, view,
+    # tempo. Agora o banco tambem sabe como o video e construido, e a tentacao
+    # obvia e pesar isso. Seria um erro. "Corta muito" correlacionado com
+    # "performa bem" nao foi verificado por ninguem, e dar peso a um traco e
+    # afirmar que ele CAUSA desempenho — exatamente o que `formato.py` recusa
+    # fazer no proprio cabecalho: ele nao julga, diz que o video corta 10 vezes
+    # por minuto e que a faixa vai de tanto a tanto.
+    #
+    # O caminho e `correlacao_de_construcao()`, mais abaixo: ela mede se o
+    # traco anda junto com o score DENTRO do grupo, sempre com o tamanho da
+    # amostra ao lado. Quando uma correlacao se sustentar, o peso entra aqui
+    # com evidencia, e a mudanca e um numero — porque o mecanismo ja esta de pe
+    # e conferido.
+    "ritmo_de_corte": 0.0,
+    "movimento": 0.0,
+    "texto_na_tela": 0.0,
+    "planos": 0.0,
 }
+
+# Os sinais que vem da medicao do video, e nao da plataforma. Ficam numa
+# constante porque `score_de_oportunidade` e `correlacao_de_construcao` tem de
+# concordar sobre quais sao — duas listas soltas divergiriam na primeira
+# alteracao.
+SINAIS_DE_CONSTRUCAO = ("ritmo_de_corte", "movimento", "texto_na_tela",
+                        "planos")
 
 # Meia-vida da recencia: um post de 48h vale metade de um recem-publicado.
 MEIA_VIDA_HORAS = 48.0
@@ -158,10 +186,15 @@ def taxa_de_engajamento(curtidas, comentarios, visualizacoes=None,
 
 
 def sinais_do_post(post, agora=None, seguidores=None):
-    """Os cinco sinais crus de um post, antes de virarem percentil.
+    """Os sinais crus de um post, antes de virarem percentil.
 
     Cru de proposito: percentil so existe contra um grupo, e o grupo e escolha
     de quem pergunta (o perfil, o nicho, a semana).
+
+    Cinco vem da PLATAFORMA (velocidade, engajamento, comentario, visualizacao,
+    recencia) e quatro vem da MEDICAO do video, se `post["construcao"]` trouxer
+    uma linha de `v_video_shape`. Os de construcao entram no score com peso
+    zero — ver `PESOS_PADRAO`.
     """
     horas = horas_desde(post.get("data_utc"), agora)
     visualizacoes = post.get("visualizacoes")
@@ -191,7 +224,7 @@ def sinais_do_post(post, agora=None, seguidores=None):
         velocidade = por_hora(curtidas, horas)
         base_velocidade = "curtidas" if velocidade is not None else None
 
-    return {
+    sinais = {
         "horas": horas,
         "velocidade": velocidade,
         "base_da_velocidade": base_velocidade,
@@ -202,6 +235,38 @@ def sinais_do_post(post, agora=None, seguidores=None):
         "comentario": taxa_comentario,
         "visualizacao": visualizacoes,
         "recencia": recencia(horas),
+    }
+    sinais.update(_sinais_de_construcao(post.get("construcao")))
+    return sinais
+
+
+def _sinais_de_construcao(forma):
+    """A construcao medida do video vira sinal. Sem medicao, tudo None.
+
+    `forma` e uma linha de `v_video_shape`. None em todos os campos e a
+    resposta certa para video nao medido: o score renormaliza os pesos sobre o
+    que existe, entao ausencia nao vira nota baixa.
+    """
+    if not forma:
+        return {nome: None for nome in SINAIS_DE_CONSTRUCAO}
+
+    duracao = forma.get("measured_seconds")
+    def _por_duracao(chave):
+        valor = forma.get(chave)
+        if valor is None or not duracao:
+            return None
+        return float(valor) / float(duracao)
+
+    return {
+        "ritmo_de_corte": (float(forma["cuts_per_minute"])
+                           if forma.get("cuts_per_minute") is not None else None),
+        "movimento": (float(forma["motion_median"])
+                      if forma.get("motion_median") is not None else None),
+        # Fracao do video com legenda queimada. Fracao e nao segundos: video de
+        # 30s e de 120s com 20s de legenda sao construcoes diferentes.
+        "texto_na_tela": _por_duracao("caption_seconds"),
+        "planos": (float(forma["distinct_shots"])
+                   if forma.get("distinct_shots") is not None else None),
     }
 
 
@@ -239,7 +304,7 @@ def score_de_oportunidade(post, grupo, pesos=None, agora=None,
     componentes, usados = {}, {}
 
     for nome in ("velocidade", "engajamento", "comentario", "visualizacao",
-                 "recencia"):
+                 "recencia") + SINAIS_DE_CONSTRUCAO:
         meu_valor = meus.get(nome)
         do_grupo = [s.get(nome) for s in dos_outros]
 
@@ -330,3 +395,86 @@ def _como_data(texto):
     except ValueError:
         return None
     return momento if momento.tzinfo else momento.replace(tzinfo=timezone.utc)
+
+
+# --------------------------------------------- construcao contra desempenho
+
+
+AMOSTRA_MINIMA_PARA_CORRELACAO = 8
+
+
+def correlacao_de_construcao(ranqueados, tracos=SINAIS_DE_CONSTRUCAO):
+    """O traco de construcao anda junto com o score? Devolve um dict por traco.
+
+    **Isto existe no lugar de dar peso.** Ver o comentario em `PESOS_PADRAO`:
+    pesar "corta muito" seria afirmar que cortar muito CAUSA desempenho, e
+    ninguem verificou isso. Aqui a afirmacao e menor e honesta — este traco
+    andou junto com o score nestes N videos, ou nao andou.
+
+    Correlacao de POSTO (Spearman), nao de valor (Pearson), por dois motivos:
+    ela nao exige que a relacao seja reta, e um unico video viral nao arrasta a
+    conta inteira. Sem scipy: posto e uma ordenacao, e o resto e uma soma.
+
+    `n` sai em todo resultado, sempre. Correlacao sem tamanho de amostra e
+    numero solto: com 8 videos, 0,7 e ruido plausivel; com 800, nao e.
+    """
+    saida = {}
+    for traco in tracos:
+        pares = [(item["sinais"].get(traco), item.get("score"))
+                 for item in (ranqueados or [])
+                 if item.get("score") is not None
+                 and (item.get("sinais") or {}).get(traco) is not None]
+
+        if len(pares) < AMOSTRA_MINIMA_PARA_CORRELACAO:
+            saida[traco] = {
+                "correlacao": None, "n": len(pares),
+                "motivo": "amostra pequena demais (minimo %d)"
+                          % AMOSTRA_MINIMA_PARA_CORRELACAO}
+            continue
+
+        valores = [par[0] for par in pares]
+        scores = [par[1] for par in pares]
+        saida[traco] = {
+            "correlacao": _spearman(valores, scores),
+            "n": len(pares),
+            "mediana_do_traco": mediana(valores),
+        }
+    return saida
+
+
+def _postos(valores):
+    """Posicao de cada valor na ordenacao, com media nos empates."""
+    ordenados = sorted(range(len(valores)), key=lambda i: valores[i])
+    postos = [0.0] * len(valores)
+    indice = 0
+    while indice < len(ordenados):
+        fim = indice
+        while (fim + 1 < len(ordenados)
+               and valores[ordenados[fim + 1]] == valores[ordenados[indice]]):
+            fim += 1
+        # Empate recebe o posto medio: quebrar empate pela ordem de entrada
+        # inventaria uma diferenca que os dados nao tem.
+        medio = (indice + fim) / 2.0 + 1
+        for posicao in range(indice, fim + 1):
+            postos[ordenados[posicao]] = medio
+        indice = fim + 1
+    return postos
+
+
+def _spearman(a, b):
+    """Correlacao de posto, de -1 a 1. None quando um dos lados e constante."""
+    postos_a, postos_b = _postos(a), _postos(b)
+    n = len(postos_a)
+    media_a = sum(postos_a) / n
+    media_b = sum(postos_b) / n
+
+    covariancia = sum((x - media_a) * (y - media_b)
+                      for x, y in zip(postos_a, postos_b))
+    desvio_a = sum((x - media_a) ** 2 for x in postos_a) ** 0.5
+    desvio_b = sum((y - media_b) ** 2 for y in postos_b) ** 0.5
+
+    # Lado constante nao tem correlacao definida — e isso e diferente de zero,
+    # que afirmaria "medi e nao ha relacao".
+    if not desvio_a or not desvio_b:
+        return None
+    return round(covariancia / (desvio_a * desvio_b), 3)

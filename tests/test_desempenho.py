@@ -213,6 +213,91 @@ r = d.crescimento([{"medido_em": "2026-08-20T12:00:00", "seguidores": None},
                    {"medido_em": "2026-08-27T12:00:00", "seguidores": 5}])
 conferir("leitura sem numero nao conta", r["absoluto"], None)
 
+print("\n=== a construcao entra no score com peso ZERO ===")
+
+# Este bloco existe para travar uma decisao, nao para conferir uma conta. O
+# banco passou a saber como o video e construido, e a tentacao obvia e pesar
+# isso no score. Pesar seria afirmar que o traco CAUSA desempenho, e ninguem
+# verificou. Se alguem puser peso sem evidencia, cai aqui.
+for traco in d.SINAIS_DE_CONSTRUCAO:
+    conferir("peso de '%s' e zero" % traco,
+             d.PESOS_PADRAO[traco], 0.0)
+
+FORMA = {"measured_seconds": 60.0, "cuts_per_minute": 20.0,
+         "motion_median": 15.0, "caption_seconds": 30.0, "distinct_shots": 4}
+
+sinais = d.sinais_do_post({"curtidas": 10, "construcao": FORMA})
+conferir("o ritmo de corte vira sinal", sinais["ritmo_de_corte"], 20.0)
+# Fracao e nao segundos: 20s de legenda num video de 30s e outra construcao
+# que 20s num de 120s.
+conferir("a legenda vira FRACAO do video, nao segundos",
+         sinais["texto_na_tela"], 0.5)
+
+# Video nao medido nao pode virar nota baixa. Os pesos se renormalizam sobre o
+# que existe (ver score_de_oportunidade), entao None e a resposta certa.
+sem_medicao = d.sinais_do_post({"curtidas": 10})
+for traco in d.SINAIS_DE_CONSTRUCAO:
+    conferir("sem medicao, '%s' e None e nao 0" % traco,
+             sem_medicao[traco], None)
+
+# A prova de que o mecanismo entrou sem contaminar a medicao: com peso zero, o
+# score de um grupo nao pode mudar por causa da construcao.
+grupo_cru = [{"id": i, "curtidas": 100 * i, "visualizacoes": 1000 * i,
+              "comentarios": i, "data_utc": "2026-09-01T12:00:00Z"}
+             for i in range(1, 6)]
+grupo_medido = [dict(p, construcao=dict(FORMA, cuts_per_minute=float(p["id"])))
+                for p in grupo_cru]
+antes = [r["score"] for r in d.ranquear(grupo_cru)]
+depois = [r["score"] for r in d.ranquear(grupo_medido)]
+conferir("com peso zero, o score nao muda ao ganhar construcao", depois, antes)
+
+
+print("\n=== correlacao em vez de causalidade ===")
+
+# Amostra pequena nao vira afirmacao. Com 8 videos, 0,7 e ruido plausivel.
+poucos = [{"score": 10.0 * i, "sinais": {"ritmo_de_corte": float(i)}}
+          for i in range(1, 5)]
+resultado = d.correlacao_de_construcao(poucos, ("ritmo_de_corte",))
+conferir("com 4 videos, nao ha correlacao a declarar",
+         resultado["ritmo_de_corte"]["correlacao"], None)
+conferir("mas o n sai mesmo assim", resultado["ritmo_de_corte"]["n"], 4)
+
+muitos = [{"score": 10.0 * i, "sinais": {"ritmo_de_corte": float(i)}}
+          for i in range(1, 13)]
+resultado = d.correlacao_de_construcao(muitos, ("ritmo_de_corte",))
+conferir("traco que sobe junto com o score da +1",
+         resultado["ritmo_de_corte"]["correlacao"], 1.0)
+conferir("e o n sai SEMPRE, ao lado", resultado["ritmo_de_corte"]["n"], 12)
+
+invertidos = [{"score": 10.0 * i, "sinais": {"ritmo_de_corte": float(-i)}}
+              for i in range(1, 13)]
+conferir("traco que anda ao contrario da -1",
+         d.correlacao_de_construcao(
+             invertidos, ("ritmo_de_corte",))["ritmo_de_corte"]["correlacao"],
+         -1.0)
+
+# Posto e nao valor: um viral sozinho nao pode arrastar a conta inteira.
+com_viral = [{"score": 10.0 * i, "sinais": {"ritmo_de_corte": float(i)}}
+             for i in range(1, 12)]
+com_viral.append({"score": 120.0, "sinais": {"ritmo_de_corte": 99999.0}})
+conferir("um viral extremo nao deforma a correlacao de posto",
+         d.correlacao_de_construcao(
+             com_viral, ("ritmo_de_corte",))["ritmo_de_corte"]["correlacao"],
+         1.0)
+
+# Lado constante nao tem correlacao definida — e isso e diferente de zero, que
+# afirmaria "medi e nao ha relacao".
+constante = [{"score": 10.0 * i, "sinais": {"ritmo_de_corte": 5.0}}
+             for i in range(1, 13)]
+conferir("traco constante da None, nao 0",
+         d.correlacao_de_construcao(
+             constante, ("ritmo_de_corte",))["ritmo_de_corte"]["correlacao"],
+         None)
+
+conferir("empate recebe posto medio, sem desempate inventado",
+         d._postos([10, 20, 20, 30]), [1.0, 2.5, 2.5, 4.0])
+
+
 print("\n" + "=" * 52)
 if falhas:
     print("%d TESTE(S) FALHARAM:" % len(falhas))

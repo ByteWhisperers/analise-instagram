@@ -104,3 +104,25 @@ português do PostgreSQL funciona.
 ## Depois desta
 
 O editor (T8) volta a ser o assunto, que foi o combinado com o usuário.
+
+## Meio-fechada em 03/09/2026 — a transcrição voltou ao PostgreSQL
+
+`transcrever.py` deixou de falar com o SQLite. Agora grava em `transcripts`,
+`transcript_segments` e `transcript_words` pelos `repos/`, mantendo o
+`transcricao.json` na pasta do post como cache retomável.
+
+A única tradução fica em `_gravar_no_banco`: `fala.montar_transcricao` chama a
+lista de `segmentos`, e o repositório chama de `trechos`.
+
+**Verificado:** os 15 vídeos deram 15 transcrições, 326 trechos e **2.831
+palavras com marca de tempo**, a 0,7× a duração (19 min de vídeo em 14 min) —
+melhor que os 0,9× medidos em 01/09 com o mesmo modelo `small`.
+
+Isso destravou a metade que faltava da T17: com fala e vídeo na mesma linha do
+tempo, "o corte cai na palavra ou no silêncio?" passou a ser uma consulta.
+
+**O que continua aberto nesta task:**
+
+- `src/analisar.py` ainda importa `banco`;
+- `editar --lote` (o caminho do banco) continua quebrado;
+- `src/banco.py` e `src/consultas.py` só sobrevivem por causa desses dois.

@@ -196,3 +196,22 @@ O 2 é melhor: não exige lembrar de passar flag, e o nome do template já está
 - **Logo** — o filtro existe e está testado, mas nunca rodou com PNG real.
 - **A escolha entre os dois templates é manual.** O sistema não detecta se o
   vídeo já é 9:16 para sugerir o `vertical`.
+
+## Fechado em 03/09/2026 — a pasta de saída
+
+`saida/editados/<nome-do-template>/`, em `editar.pasta_do_template()`. Escolhido
+em vez de `--saida` porque comparar dois estilos do mesmo material é o uso
+pretendido de ter mais de um template, e nesse uso a flag é a coisa que se
+esquece de passar.
+
+Verificado renderizando o mesmo material duas vezes: as duas pastas coexistem,
+cada `relatorio.json` nomeia o seu template, e `abertura.mp4` saiu com 19,0 MB
+em desfoque contra 24,5 MB em receitas — arquivos diferentes, não o mesmo
+renomeado.
+
+**Sobra desta task, e vale a pena não perder:** os mp4 antigos continuam soltos
+na raiz de `saida/editados/`, do tempo em que a pasta era uma só. São de 02/09 e
+podem ser apagados; não apaguei porque não fui eu que os criei.
+
+O texto dinâmico da tribo (headline saindo da assinatura em vez do
+`roteiro.txt`) continua por fazer, e agora está listado na T17.

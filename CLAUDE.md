@@ -27,7 +27,7 @@ o escopo cresceu.
 |---|---|---|
 | Preparo | `preparar.py verificar` | o que falta na máquina, e o conserto |
 | **Mapeamento** | `pipeline.py mapear "<tema>"` | vocabulário, perfis-semente e a banda medida. Seco: só grava com `--aplicar` |
-| Esquema | `migrar.py aplicar` | as 22 tabelas do PostgreSQL |
+| Esquema | `migrar.py aplicar` | as 25 tabelas do PostgreSQL |
 | Descoberta | `pipeline.py descobrir "<nicho>"` | perfis em `profiles`, filtrados pela banda |
 | Coleta | `pipeline.py coletar --nicho X` | conteúdo + fila em `processing_jobs` |
 | Download | `pipeline.py baixar` | `dados/perfis/<perfil>/<id>/midia.mp4` |
@@ -35,11 +35,11 @@ o escopo cresceu.
 | Score | `pipeline.py ranking --nicho X` | quem performa acima do grupo |
 | Conferência | `pipeline.py schema "<nicho>"` | item cru do Actor, por centavos |
 | Faxina | `pipeline.py limpar` | o que dá para liberar. Só apaga com `--aplicar` |
-| **Medição** | `pipeline.py medir` | lê os mp4 com ffmpeg → `content_analyses`. Grátis. `--sugerir NOME` escreve `templates/NOME.json` |
-| Transcrição | `src/transcrever.py` | `transcricao.json` por post |
+| **Medição** | `pipeline.py medir` | lê os mp4 → a **série densa** em `video_samples` e os **eventos** em `video_events`, mais o resumo em `content_analyses`. Grátis. `--fps`, `--nivel {0,1}`, `--comparar CODIGO`, `--sugerir NOME` |
+| Transcrição | `src/transcrever.py` | `transcricao.json` **e** `transcripts`/`transcript_words` no PostgreSQL |
 | Análise | `src/analisar.py` | `dados/analises/<perfil>.json` |
 | Relatório | `src/relatorio.py` | `saida/relatorio.html` |
-| **Edição em massa** | `src/editar.py --pasta` | `dados/gravacoes/*.mp4` + `roteiro.txt` → `saida/editados/`. **Não passa por banco** |
+| **Edição em massa** | `src/editar.py --pasta` | `dados/gravacoes/*.mp4` + `roteiro.txt` → `saida/editados/<template>/`. **Não passa por banco** |
 
 Módulos de apoio, sem linha de comando própria:
 
@@ -54,20 +54,21 @@ Módulos de apoio, sem linha de comando própria:
 | `src/console.py` | faz stdout aguentar emoji. **Sem ele o `ranking` quebra** |
 | `src/preparar.py` | as 7 checagens do ambiente. Verifica e instrui, não instala |
 | `src/db.py` | conexão com o PostgreSQL e execução das migrations |
-| `src/repos/` | **a única camada que escreve SQL** — onze módulos, um por agregado |
+| `src/repos/` | **a única camada que escreve SQL** — doze módulos, um por agregado |
 | `src/banco.py` | SQLite antigo. **Só sobrevive por `transcrever.py`, `analisar.py` e o caminho `editar --lote`** — que está quebrado, porque `dados/analise.db` não existe mais. Morre com a T11 |
 | `src/consultas.py` | idem — substituído por `repos/consultas.py` |
 | `src/coletor.py` | `InstagramCollector` / `ApifyInstagramCollector` — só descobre |
 | `src/downloader.py` | `VideoDownloader` / `YtDlpDownloader` — só baixa |
 | `src/storage.py` | `Storage` / `LocalStorage` — só guarda |
-| `src/midia.py` | achar o ffmpeg e extrair áudio |
+| `src/midia.py` | achar o ffmpeg, extrair áudio, e **ler**: a passada fundida, o som e os quadros |
 | `src/metricas.py` | as contas da análise, só função pura |
 | `src/desempenho.py` | engajamento, velocidade e score, só função pura |
 | `src/legenda.py` | palavras com tempo → `.ass` com karaokê. Só função pura |
 | `src/fala.py` | vídeo → palavras com tempo (Whisper local), com cache em `<video>.palavras.json` |
 | `src/roteiro.py` | a lista de headlines do lote: `nome.mp4 \| texto`. Só função pura |
 | `src/enquadrar.py` | onde o vídeo fica no quadro: `encaixar`, `preencher`, `desfoque`, zoom e deslocamento. Só função pura |
-| `src/formato.py` | texto cru do ffmpeg → como o vídeo é construído. Só função pura |
+| `src/formato.py` | texto cru do ffmpeg → a série, os eventos e o resumo. Só função pura |
+| `src/quadros.py` | o pixel → texto na tela por faixa, planos repetidos, composição, paleta. numpy, só função pura |
 | `templates/padrao.json` | `meme-branco` — para vídeo **deitado ou quadrado** |
 | `templates/vertical.json` | `vertical-cheio` — para vídeo **já gravado em pé** (celular) |
 | `templates/desfoque.json` | vídeo inteiro sobre cópia borrada de si mesmo. Serve qualquer proporção |
@@ -81,19 +82,21 @@ Módulos de apoio, sem linha de comando própria:
 | `tests/test_metricas.py` | 34 conferências das contas |
 | `tests/test_banco.py` | 54 conferências do banco e das consultas |
 | `tests/test_coleta.py` | 139 conferências da normalização, storage, download, faxina e critérios |
-| `tests/test_desempenho.py` | 66 conferências dos scores e do crescimento |
+| `tests/test_desempenho.py` | 87 conferências dos scores, do crescimento e da correlação de construção |
 | `tests/test_db.py` | 108 conferências da conexão, das migrations e do config |
 | `tests/test_preparar.py` | 26 conferências do preparo e da saída de console |
 | `tests/test_legenda.py` | 64 conferências do `.ass`: cor AABBGGRR, tempo, escape e karaokê |
-| `tests/test_editar.py` | 83 conferências da corrente de filtros, da varredura e do relatório |
+| `tests/test_editar.py` | 95 conferências da corrente de filtros, da varredura, do relatório e da pasta por template |
 | `tests/test_roteiro.py` | 49 conferências do pareamento vídeo↔headline |
 | `tests/test_fala.py` | 40 conferências do cache de transcrição, com dublê no Whisper |
 | `tests/test_enquadrar.py` | 91 conferências da geometria: três modos, zoom, deslocamento, o preso nos limites |
-| `tests/test_formato.py` | 105 conferências do parsing da saída do ffmpeg e da faixa do conjunto |
-| `tests/test_repos_*.py` | 312 conferências contra um PostgreSQL de verdade |
+| `tests/test_formato.py` | 131 conferências do parsing, da série, dos eventos e da faixa do conjunto |
+| `tests/test_quadros.py` | 30 conferências dos detectores de pixel, com imagem sintética |
+| `tests/test_repos_*.py` | 355 conferências contra um PostgreSQL de verdade |
 
-**1.477 conferências, todas passando** (contadas na saída real, não
-estimadas). Rode as vinte e duas antes de dar qualquer coisa por pronta. As
+**1.611 conferências em 25 arquivos, todas passando** (contadas na saída real,
+não estimadas — contar por arquivo é a única forma que pega bloco de teste que
+não entrou). Rode as vinte e cinco antes de dar qualquer coisa por pronta. As
 `test_repos_*` exigem o PostgreSQL de pé; se ele não responder, elas avisam e
 saem sem falhar.
 
@@ -101,7 +104,8 @@ Apagados em 28/08/2026: `src/ig.py`, `src/buscar.py`, `src/coletar.py`,
 `tests/test_pipeline.py`. `src/selecionar.py` **saiu do plano** em 01/09: a
 edição passou a comer de uma pasta dele, não do banco (ver T8).
 
-**O banco é PostgreSQL 17**, em `127.0.0.1:5432/analise_instagram`. Os testes
+**O banco é PostgreSQL 17**, em `127.0.0.1:5432/analise_instagram`, com **25
+tabelas** desde a migration 007. Os testes
 usam um banco descartável (`..._teste`) criado e derrubado a cada rodada.
 `pgvector` ainda não está instalado — no Windows exige compilar com MSVC, e
 nenhum embedding é gerado nesta fase.
@@ -167,6 +171,34 @@ desfazer, e isso travava faxina de código.
   plataforma como padrão do nicho.
 - **O editor aplica moldura; ele não remonta o vídeo.** O ritmo de corte é
   medido e reportado para você gravar diferente, nunca aplicado sozinho.
+- **Evidência e leitura são coisas separadas.** `video_samples` e
+  `video_events` guardam o que foi observado; `content_analyses` guarda a
+  leitura, versionada por produtor. A evidência não pendura no rollup por chave
+  estrangeira — evidência não pode depender de conclusão. Ver
+  [ADR 008](docs/decisions/008-decomposicao-do-video-como-dado.md).
+- **Remedir apaga a medição anterior.** Medir a 1 fps e depois a 2 deixaria
+  duas grades misturadas na mesma série, sem erro nenhum. `visao.substituir` é
+  a única porta de escrita e derruba tudo antes de inserir.
+- **O limiar de corte é piso de captura, não julgamento.** Medido: de 10 para
+  14, a contagem cai de 17 para 9 no mesmo vídeo. Como a força de cada corte
+  fica guardada, apertar o critério é `WHERE strength >= 14` — não uma medição
+  nova. A escala do `scdet` (0..100) e a do `select=scene` (0..1) **não são
+  comparáveis**; por isso a versão da medição existe.
+- **O detector de texto na tela não é OCR.** Ele acha estrutura de alta
+  frequência numa faixa, e o que separa texto de um objeto detalhado é a
+  **persistência** — a faixa tem de ficar acesa em pelo menos um terço do
+  vídeo. O preço, declarado: cartaz de três segundos não é acusado. Dizer "tem
+  texto" onde não há envenena a evidência; não dizer deixa `NULL`, que é
+  "não sei".
+- **O gabarito do detector existe e é de graça.** `dados/gravacoes/abertura.mp4`
+  e `saida/editados/desfoque/abertura.mp4` são o mesmo vídeo, antes e depois de
+  receber headline e legenda. Nenhuma faixa no primeiro, faixas 0 e 7 no
+  segundo. Ter verdade conhecida para um detector de visão é raro — não perder
+  esses dois arquivos.
+- **Construção entra no score com peso ZERO.** Pesar "corta muito" seria
+  afirmar que o traço causa desempenho, e ninguém verificou.
+  `desempenho.correlacao_de_construcao()` mede se ele anda junto com o score,
+  sempre com o tamanho da amostra ao lado.
 
 ## Máquina
 

@@ -249,6 +249,55 @@ def ler_som(video, ffmpeg=None):
     return saida + erro
 
 
+def ler_quadros(video, fps=FPS_DE_AMOSTRA, largura=180, altura=320):
+    """Decodifica o video em quadros reduzidos. Devolve (tensor, instantes_ms).
+
+    O tensor e `(N, altura, largura, 3)` em uint8 — 17 MB para um video de um
+    minuto a 2 amostras por segundo, contra 1,25 MB a 64x64. A resolucao nao e
+    arbitraria: a 64x64 o detector de texto perde a faixa, porque uma linha de
+    legenda vira dois pixels de altura. A 180x320 ela sobrevive, e foi nessa
+    escala que o gabarito de 03/09 foi conferido.
+
+    Usa PyAV em vez de mandar o ffmpeg escrever quadros em disco: escrever e
+    reler 100 PNGs custa mais que decodificar, e a maquina tem ~900 MB de RAM
+    livres na pratica — o tensor cabe, os arquivos temporarios incomodam.
+
+    Medido em 03/09 num video de 50,7s: 6,7s para decodificar, e 0,27s para
+    TODA a derivacao em cima. A conta que pesa e a decodificacao, e ela ja e
+    inevitavel.
+    """
+    import av  # local: o caminho so-ffmpeg do `medir` nao precisa dele
+    import numpy as np
+
+    passo = 1.0 / float(fps)
+    quadros = []
+    instantes = []
+    try:
+        recipiente = av.open(str(video))
+    except Exception as erro:                      # noqa: BLE001 - vira ErroDeMidia
+        raise ErroDeMidia("Nao consegui abrir %s para ler quadros: %s"
+                          % (video, erro))
+    try:
+        trilha = recipiente.streams.video[0]
+        trilha.thread_type = "AUTO"
+        proximo = 0.0
+        for quadro in recipiente.decode(trilha):
+            if quadro.pts is None:
+                continue
+            instante = float(quadro.pts * trilha.time_base)
+            if instante + 1e-6 < proximo:
+                continue
+            quadros.append(quadro.reformat(width=largura, height=altura,
+                                           format="rgb24").to_ndarray())
+            instantes.append(int(round(instante * 1000)))
+            proximo += passo
+    finally:
+        recipiente.close()
+
+    return np.array(quadros) if quadros else np.zeros((0, altura, largura, 3),
+                                                      dtype="uint8"), instantes
+
+
 def _ler_texto(arquivo):
     """O que o `metadata=print` deixou no arquivo. Ausente vira vazio.
 

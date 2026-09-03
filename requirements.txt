@@ -13,6 +13,18 @@ psycopg[binary]==3.3.4
 # Transcricao local (CPU, int8)
 faster-whisper==1.1.1
 
+# Visao: o quadro vira numero (src/quadros.py, midia.ler_quadros).
+#
+# Os dois JA ESTAVAM instalados como dependencia transitiva do faster-whisper,
+# e nada foi baixado em 03/09/2026 — o que mudou foi o status. Depender de
+# transitiva e fragil de um jeito silencioso: trocar o motor de transcricao um
+# dia levaria os dois junto, e a visao pararia sem ninguem ter tocado nela.
+#
+# Nao ha opencv, nem pillow, nem scipy, nem modelo treinado. A maquina nao tem
+# GPU, e a derivacao inteira sobre 102 quadros custou 0,27s medidos.
+numpy==2.5.2
+av==18.1.0
+
 # ffmpeg e instalado a parte (winget install Gyan.FFmpeg), nao via pip.
 
 # --- aposentado em 26/08/2026 (ver ADR 005) ---

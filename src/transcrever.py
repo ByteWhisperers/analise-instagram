@@ -8,6 +8,12 @@ T5 perguntar "o que foi falado nos primeiros 3 segundos" - o gancho.
 
 E retomavel: video que ja tem transcricao.json e pulado.
 
+Grava em dois lugares: `transcricao.json` na pasta do post (que e o cache e o
+que torna a etapa retomavel) e as tabelas `transcripts`/`transcript_segments`/
+`transcript_words` no PostgreSQL. A segunda metade estava desligada desde a
+migracao do SQLite — e sem ela a fala nao tem marca de tempo consultavel, o
+que deixa "o corte cai na palavra ou no silencio?" fora de alcance.
+
 Uso:
     python src/transcrever.py
     python src/transcrever.py --perfil algumperfil --limite 1
@@ -20,10 +26,11 @@ import sys
 import time
 
 import console
-import banco
 import config
+import db
 import fala
 import midia
+from repos import contents, transcripts
 
 # Quem sabe falar com o Whisper e o `fala.py` — o editor de pasta precisa da
 # mesma capacidade sem perfil, sem post e sem banco. Aqui ficam so os nomes,
@@ -70,6 +77,35 @@ def listar_pendentes(perfil_filtro=None, refazer=False):
     return pendentes
 
 
+def _gravar_no_banco(conexao, codigo, transcricao, nome_modelo, idioma):
+    """A transcricao vai para o PostgreSQL. Devolve True se entrou.
+
+    Aqui mora a unica traducao entre os dois lados: `fala.montar_transcricao`
+    chama a lista de `segmentos`, e `repos/transcripts` chama de `trechos`.
+    Sao a mesma coisa, e o repositorio e quem fala a lingua do banco.
+
+    Post que nao esta em `contents` nao tem onde pendurar a transcricao. Isso
+    nao e erro: a pasta em disco pode ter sobrevivido a uma faxina no banco. O
+    `transcricao.json` continua gravado de qualquer jeito, e e dele que um
+    `--refazer` recupera sem gastar CPU de novo.
+    """
+    conteudo_id = contents.id_por_codigo(conexao, codigo)
+    if not conteudo_id:
+        print("      (nao esta em contents — so o json foi gravado)")
+        return False
+
+    transcripts.salvar(
+        conexao, conteudo_id,
+        {"texto": transcricao.get("texto"),
+         "trechos": transcricao.get("segmentos"),
+         "palavras": transcricao.get("palavras")},
+        modelo=nome_modelo, idioma=idioma,
+        segundos_de_audio=transcricao.get("duracao_audio_segundos"),
+        tempo_ms=int((transcricao.get("tempo_de_transcricao_segundos") or 0) * 1000))
+    conexao.commit()
+    return True
+
+
 def processar(modelo, pasta_post, video, nome_modelo, idioma, ffmpeg, conexao=None):
     """Extrai o audio, transcreve e grava. Devolve o dicionario ou None."""
     wav = pasta_post / "audio.wav"
@@ -93,8 +129,9 @@ def processar(modelo, pasta_post, video, nome_modelo, idioma, ffmpeg, conexao=No
     with (pasta_post / "transcricao.json").open("w", encoding="utf-8") as aberto:
         json.dump(transcricao, aberto, ensure_ascii=False, indent=2)
 
-    if conexao:
-        banco.salvar_transcricao(conexao, pasta_post.name, transcricao)
+    if conexao is not None:
+        _gravar_no_banco(conexao, pasta_post.name, transcricao, nome_modelo,
+                         idioma)
 
     wav.unlink(missing_ok=True)  # o WAV so serve para transcrever; ocupa espaco a toa
     return transcricao
@@ -150,7 +187,7 @@ def main():
     feitos = 0
     tempo_total = 0.0
     audio_total = 0.0
-    conexao = banco.conectar()
+    conexao = db.conectar(cfg)
 
     try:
         for indice, (perfil, pasta_post, video) in enumerate(pendentes, start=1):

@@ -32,16 +32,21 @@ termo em português
    │                 transcripts · transcript_segments · transcript_words
    │
    ├─ 4b. MEDIR      mp4 → COMO o vídeo é construído             (grátis)
-   │                 content_analyses  ·  proporção, corte, luz, volume
+   │                 video_samples   · a série densa: 2 amostras por segundo
+   │                 video_events    · corte, preto, congelado, silêncio,
+   │                 │                 pico, texto na tela, plano
+   │                 content_analyses· a leitura: uma linha por vídeo
    │
    └─ 5. ANALISAR    tudo → score, relatório
                      content_analyses · saida/
 ```
 
-**As etapas 0 a 3 e a 4b estão no PostgreSQL. As etapas 4 e 5 ainda falam com o
-SQLite antigo** — é a dívida da T11, e é a única razão de `src/banco.py` e
-`src/consultas.py` continuarem existindo. A 4b nasceu já no PostgreSQL e não
-depende da T11: lê o mp4 do disco e grava direto pelos `repos/`.
+**As etapas 0 a 4 e a 4b estão no PostgreSQL. Só a etapa 5 ainda fala com o
+SQLite antigo** — é o que sobrou da T11, e é a única razão de `src/banco.py` e
+`src/consultas.py` continuarem existindo. A 4b nasceu já no PostgreSQL: lê o mp4
+do disco e grava direto pelos `repos/`. A etapa 4 voltou a gravar no PostgreSQL
+em 03/09, e é ela que dá o outro lado da linha do tempo — sem palavra com
+instante, "o corte cai na palavra ou no silêncio?" não tem como ser perguntado.
 
 ### A esteira paralela: edição de material próprio
 
@@ -103,7 +108,7 @@ commits separados deixariam o banco meio pronto se o processo morresse no meio.
 máquina for esta (3,9 GB de RAM).
 
 Migrado do SQLite em 28/08 ([ADR 003](decisions/003-sqlite-como-espinha.md)
-descreve a escolha original, hoje superada). **22 tabelas**, seis migrations.
+descreve a escolha original, hoje superada). **25 tabelas**, sete migrations.
 
 ### As famílias
 
@@ -141,9 +146,14 @@ descreve a escolha original, hoje superada). **22 tabelas**, seis migrations.
 | `data_costs` | o dólar de cada operação, estimado ou real |
 | `processing_jobs` | a fila local: baixar, transcrever, analisar |
 
-**O que ainda não tem linha nenhuma** — construído e esperando a T11:
-`transcripts`, `transcript_segments`, `transcript_words`, `content_analyses`,
-`comment_analyses`, `embeddings`.
+| `video_measurements` | o cabeçalho de cada medição: quem mediu, com que grade, quanto custou |
+| `video_samples` | a série densa: uma linha por instante amostrado, com luz, cor, movimento, sonoridade e as 10 faixas de borda |
+| `video_events` | os instantes esparsos: corte (com força), preto, congelado, silêncio, pico, texto (com faixa), plano (com grupo) |
+
+**O que ainda não tem linha nenhuma:** `comment_analyses` e `embeddings`.
+`transcripts` e as filhas dela encheram em 03/09 (15 transcrições, 2.831
+palavras); `content_analyses`, `video_*` idem (15 medições, 2.226 amostras, 849
+eventos).
 
 ### O mapa de dependências
 
@@ -339,11 +349,16 @@ continua manual:** o sistema não olha a proporção da entrada para trocar de
 template sozinho — só o `medir --sugerir` deriva um, e a partir do nicho, não
 do arquivo.
 
-**O que o banco sabe sobre vídeo cabe em cinco números.** Desde 02/09,
-`content_analyses` guarda proporção, ritmo de corte, brilho, saturação e
-volume, medidos com ffmpeg. É pouco perto do que existe sobre linguagem (27 mil
-observações de termos), e é tudo que há: não há reconhecimento de objeto, de
-rosto, de texto na tela nem de música.
+**O que o banco sabe sobre vídeo deixou de caber em cinco números.** Desde
+03/09 há a série densa e os eventos: 2.226 amostras e 849 eventos nos 15
+vídeos, com luz, cor, movimento, sonoridade, corte com força, silêncio, pico,
+texto na tela por faixa e plano repetido.
+
+**Mas continua não havendo reconhecimento de objeto, de rosto nem de música**, e
+o detector de texto **não é OCR** — ele acha estrutura de alta frequência numa
+faixa, e não lê o que está escrito. Texto que aparece em menos de um terço do
+vídeo não é acusado, de propósito: dizer "tem texto" onde não há envenena a
+evidência, enquanto não dizer deixa `NULL`, que é "não sei".
 
 **O volume medido descreve o Instagram, não quem edita.** Nos 15 vídeos de 4
 perfis a variação total foi de 1,6 dB, com os picos dentro de 0,9 dB. Isso é

@@ -970,7 +970,7 @@ def baixar(cfg, limite=None, concorrencia=None, tentar_de_novo=False):
 
 
 def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
-          comparar=None):
+          comparar=None, nivel=1):
     """Le os videos baixados com o ffmpeg e grava COMO eles sao construidos.
 
     Esta etapa existe porque o banco sabia muito sobre a linguagem do nicho e
@@ -996,6 +996,7 @@ def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
 
     limite = limite or 200
     fps = fps or midia.FPS_DE_AMOSTRA
+    nivel = 1 if nivel is None else int(nivel)
     versao = formato.VERSAO_DA_DECOMPOSICAO
     _titulo("4. Medicao do formato")
 
@@ -1025,8 +1026,8 @@ def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
             _linha("Nada novo para medir. Use --refazer para medir tudo de novo.")
             return 0
 
-        _linha("%d video(s) na fila, a %s amostra(s) por segundo.\n"
-               % (len(fila), fps))
+        _linha("%d video(s) na fila, a %s amostra(s) por segundo, nivel %d.\n"
+               % (len(fila), fps, nivel))
 
         for indice, item in enumerate(fila, start=1):
             caminho = item.get("caminho")
@@ -1050,6 +1051,18 @@ def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
 
             amostras = formato.serie(texto_da_serie, texto_do_som)
             achados = formato.eventos(texto_dos_eventos, texto_do_som)
+
+            if nivel >= 1:
+                try:
+                    amostras, extras = _olhar_os_quadros(caminho, fps, amostras)
+                    achados.extend(extras)
+                    achados.sort(key=lambda e: (e["inicio_ms"], e["tipo"]))
+                except midia.ErroDeMidia as erro:
+                    # A visao falhar nao invalida a medicao do ffmpeg, que ja
+                    # esta na mao. As colunas do Nivel 1 ficam NULL, que e "nao
+                    # medi" — e nao uma afirmacao sobre o video.
+                    _linha("      (visao falhou: %s)" % str(erro)[:120])
+
             perfil = formato.resumo(texto_da_ficha, texto_da_serie,
                                     texto_do_som, amostras, achados)
             gasto_ms = int((time.time() - comecou) * 1000)
@@ -1091,6 +1104,48 @@ def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
                 _escrever_template(perfil, sugerir)
 
     return 0
+
+
+def _olhar_os_quadros(caminho, fps, amostras):
+    """O Nivel 1: decodifica o video e acrescenta o que so o pixel diz.
+
+    Devolve `(amostras enriquecidas, eventos novos)`.
+
+    As duas metades se juntam pelo INSTANTE, e nao pela posicao na lista: o
+    `fps` do ffmpeg e o do PyAV pedem a mesma grade, mas quadro perdido ou
+    arredondamento diferente desalinharia as listas — e um desalinhamento de um
+    passo poria o texto detectado no instante errado, calado.
+    """
+    import quadros
+
+    tensor, instantes = midia.ler_quadros(caminho, fps=fps)
+    if len(tensor) == 0:
+        return amostras, []
+
+    do_pixel = {m["instante_ms"]: m for m in quadros.medidas(tensor, instantes)}
+
+    # Casa por instante, com tolerancia de meio passo. Amostra sem par fica com
+    # as colunas do Nivel 1 em NULL, e NULL diz "nao medi".
+    tolerancia = int(500 / float(fps))
+    juntas = []
+    for amostra in amostras:
+        alvo = amostra["instante_ms"]
+        par = do_pixel.get(alvo)
+        if par is None:
+            proximos = [i for i in do_pixel if abs(i - alvo) <= tolerancia]
+            par = do_pixel[min(proximos, key=lambda i: abs(i - alvo))] \
+                if proximos else None
+        nova = dict(amostra)
+        if par:
+            nova.update({chave: valor for chave, valor in par.items()
+                         if chave != "instante_ms"})
+        juntas.append(nova)
+
+    medidas_ = list(do_pixel.values())
+    eventos = quadros.eventos_de_texto(medidas_)
+    eventos.extend(quadros.eventos_de_plano(
+        quadros.agrupar_planos(quadros.histogramas(tensor)), instantes))
+    return juntas, eventos
 
 
 def _comparar_produtores(cx, codigo):
@@ -1605,6 +1660,8 @@ def ler_argumentos(argv=None):
                     help="escreve templates/NOME.json a partir do que foi medido")
     md.add_argument("--fps", type=float, default=None,
                     help="amostras por segundo da série densa (padrão: 2)")
+    md.add_argument("--nivel", type=int, default=1, choices=[0, 1],
+                    help="0 = só ffmpeg; 1 = mais a visão em numpy (padrão)")
     md.add_argument("--comparar", metavar="CODIGO",
                     help="mostra os produtores que já mediram este post, "
                          "lado a lado, sem medir nada")
@@ -1660,7 +1717,7 @@ def main(argv=None):
             return ranking(cfg, args.nicho, args.limite)
         if args.comando == "medir":
             return medir(cfg, args.limite, args.refazer, args.sugerir,
-                         args.fps, args.comparar)
+                         args.fps, args.comparar, args.nivel)
         if args.comando == "limpar":
             return limpar(cfg, args.transcritos, args.orfas, args.antes_de,
                           args.aplicar)

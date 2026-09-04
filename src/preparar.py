@@ -44,6 +44,13 @@ DEPENDENCIAS = (
     ("curl_cffi", "impersonação de TLS no download"),
     ("psycopg", "banco"),
     ("faster_whisper", "transcrição"),
+    # Promovidos a dependência direta em 03/09/2026. Já vinham instalados como
+    # transitivas do faster-whisper, e é justamente por isso que precisam estar
+    # aqui: se o motor de transcrição mudar, os dois somem e a visão para de
+    # funcionar sem ninguém ter tocado nela.
+    ("numpy", "visão: o quadro vira número"),
+    ("av", "visão: decodificar quadro"),
+    ("onnxruntime", "detecção de rosto, nível 2"),
 )
 
 
@@ -120,6 +127,28 @@ def checar_ffmpeg():
         caminho or "não encontrado no PATH nem na pasta do WinGet",
         "winget install Gyan.FFmpeg\n"
         "Depois feche e abra o terminal: o PATH só recarrega em sessão nova.")
+
+
+def checar_modelo_de_rosto():
+    """O modelo do `medir --nivel 2`. Ausente NAO impede o resto de rodar.
+
+    Ele nao vai no git — 1,2 MB de binario de terceiro, e o repositorio e
+    publico. Falta dele significa que o nivel 2 nao roda; os niveis 0 e 1, que
+    sao a maior parte da medicao, continuam inteiros.
+    """
+    import rosto
+
+    caminho = rosto.caminho_do_modelo(config.RAIZ)
+    existe = caminho.is_file()
+    return Resultado(
+        "modelo de rosto (opcional)",
+        True,   # nunca reprova o preparo: e opcional de verdade
+        str(caminho) if existe else "ausente — `medir --nivel 2` nao vai rodar",
+        "curl -L -o %s \
+"
+        "  https://media.githubusercontent.com/media/onnx/models/main/"
+        "validated/vision/body_analysis/ultraface/models/%s"
+        % (caminho, rosto.ARQUIVO_PADRAO))
 
 
 def checar_config():
@@ -203,7 +232,7 @@ def verificar(_cfg=None):
     print("-" * 19)
 
     resultados = [checar_python(), checar_dependencias(), checar_ffmpeg(),
-                  checar_config()]
+                  checar_modelo_de_rosto(), checar_config()]
 
     if resultados[-1].ok:
         cfg = config.carregar()

@@ -29,14 +29,16 @@ MODELO = "ffmpeg"
 VERSAO = "decomposicao-v1"
 
 
-def amostra(instante_ms, brilho, movimento=None, sonoridade=None, faixas=None):
+def amostra(instante_ms, brilho, movimento=None, sonoridade=None, faixas=None,
+            rostos=None, fracao_do_rosto=None):
     """Uma amostra no formato que `formato.serie()` devolve."""
     return {"instante_ms": instante_ms, "brilho": brilho,
             "brilho_baixo": None, "brilho_alto": None, "saturacao": 20.0,
             "matiz": None, "movimento": movimento, "movimento_u": None,
             "movimento_v": None, "energia_de_borda": None,
             "faixas_de_borda": faixas, "centro_x": None, "centro_y": None,
-            "sonoridade": sonoridade}
+            "sonoridade": sonoridade, "rostos": rostos,
+            "fracao_do_rosto": fracao_do_rosto}
 
 
 try:
@@ -232,6 +234,35 @@ try:
                (8.0, 6.0))
     p.conferir("a mediana do brilho sai da serie",
                float(forma["luma_median"]), 110.0)
+
+    p.secao("rosto: medido-e-nao-ha e nunca-olhei sao coisas diferentes")
+
+    # A distincao inteira da migration 008 esta nestas quatro linhas. Um video
+    # medido no nivel 1 tem `faces` NULL — ninguem olhou. Um medido no nivel 2
+    # onde nao ha ninguem tem `faces` = 0 — olhou e nao ha. Confundir os dois
+    # faria `receitasaprenda`, que de fato nao mostra gente, ficar igual a um
+    # video que nunca passou pelo detector.
+    visao.substituir(
+        cx, alvo, MODELO, VERSAO, fps=2, duracao_s=2.0,
+        amostras=[amostra(0, 100.0, rostos=1, fracao_do_rosto=0.0561),
+                  amostra(500, 100.0, rostos=0, fracao_do_rosto=0.0),
+                  amostra(1000, 100.0),
+                  amostra(1500, 100.0, rostos=2, fracao_do_rosto=0.09)])
+
+    lida = visao.serie(cx, alvo)
+    p.conferir("o rosto detectado volta", lida[0]["rostos"], 1)
+    p.conferir("com a fracao do quadro", round(lida[0]["fracao_do_rosto"], 4),
+               0.0561)
+    p.conferir("olhou e nao ha ninguem: ZERO", lida[1]["rostos"], 0)
+    p.conferir("ninguem olhou: NULL", lida[2]["rostos"], None)
+    p.conferir_que("e os dois nao se confundem",
+                   lida[1]["rostos"] is not None and lida[2]["rostos"] is None)
+
+    forma = visao.forma(cx, alvo)
+    # A fracao sai sobre as amostras OLHADAS (3), nao sobre todas (4): incluir a
+    # nao-olhada no denominador diluiria a medida com um "nao sei".
+    p.conferir("a view conta a fracao so sobre o que foi olhado",
+               round(float(forma["face_fraction"]), 3), 0.667)
 
     p.secao("apagar")
 

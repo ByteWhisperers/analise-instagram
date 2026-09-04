@@ -37,7 +37,8 @@ COLUNAS_DA_MEDICAO = ("id", "content_id", "model", "measurement_version",
 
 COLUNAS_DA_AMOSTRA = ("at_ms", "luma", "luma_low", "luma_high", "saturation",
                       "hue", "motion", "motion_u", "motion_v", "edge_energy",
-                      "edge_bands", "center_x", "center_y", "loudness")
+                      "edge_bands", "center_x", "center_y", "loudness",
+                      "faces", "face_area")
 
 COLUNAS_DO_EVENTO = ("id", "kind", "start_ms", "end_ms", "strength", "band",
                      "shot_group", "details")
@@ -65,6 +66,8 @@ _DE_PORTUGUES = {
     "center_x": "centro_x",
     "center_y": "centro_y",
     "loudness": "sonoridade",
+    "faces": "rostos",
+    "face_area": "fracao_do_rosto",
 }
 
 
@@ -264,7 +267,8 @@ def forma(conexao, conteudo_id, modelo=None):
     colunas = ("content_id", "model", "measurement_version", "measured_seconds",
                "sample_fps", "cuts", "cuts_per_minute", "first_cut_seconds",
                "silence_seconds", "headline_seconds", "caption_seconds",
-               "distinct_shots", "luma_median", "motion_median")
+               "distinct_shots", "luma_median", "motion_median",
+               "face_fraction", "face_area_median")
     sql = ("SELECT %s FROM v_video_shape WHERE content_id = %%s"
            % ", ".join(colunas))
     parametros = [conteudo_id]

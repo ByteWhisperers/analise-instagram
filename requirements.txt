@@ -20,10 +20,17 @@ faster-whisper==1.1.1
 # transitiva e fragil de um jeito silencioso: trocar o motor de transcricao um
 # dia levaria os dois junto, e a visao pararia sem ninguem ter tocado nela.
 #
-# Nao ha opencv, nem pillow, nem scipy, nem modelo treinado. A maquina nao tem
-# GPU, e a derivacao inteira sobre 102 quadros custou 0,27s medidos.
+# Nao ha opencv, nem pillow, nem scipy. A maquina nao tem GPU, e a derivacao
+# inteira sobre 102 quadros custou 0,27s medidos. Modelo treinado ha um so, e
+# ele mora em `modelos/` — ver abaixo e a ADR 009.
 numpy==2.5.2
 av==18.1.0
+
+# Deteccao de rosto (src/rosto.py, `medir --nivel 2`). Tambem ja vinha como
+# transitiva. O PESO DO MODELO NAO VEM DAQUI e nao vai no git: 1,2 MB de
+# binario de terceiro, e o repositorio e publico. `preparar.py verificar` diz
+# se ele esta na maquina, e `rosto.carregar_modelo` traz o comando de download.
+onnxruntime==1.29.0
 
 # ffmpeg e instalado a parte (winget install Gyan.FFmpeg), nao via pip.
 

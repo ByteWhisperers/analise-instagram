@@ -4,6 +4,60 @@ Formato: o que mudou no sistema, do mais recente para o mais antigo.
 
 ## [Não lançado]
 
+### 2026-09-03 — um modelo treinado entra, para responder se há gente na tela
+
+A camada de visão respondia "há estrutura", "há movimento", "há texto numa
+faixa". Não respondia **se há uma pessoa** — e mostrar a cara ou não mostrar são
+duas receitas de vídeo diferentes.
+
+`src/rosto.py` traz o `Ultra-Light-Fast-Generic-Face-Detector` (1,2 MB, licença
+MIT, do repositório oficial `onnx/models`). **É o único modelo treinado do
+projeto, e mora sozinho:** todo o resto de `quadros.py` continua sendo conta que
+dá para ler. O peso fica em `modelos/`, fora do git.
+
+Ele mede **presença e tamanho**, nunca identidade — não há reconhecimento nem
+vetor de pessoa, e isso não muda sem ADR nova.
+
+**Custo medido: 0,016 s por quadro**, CPU, sem GPU. Um vídeo de 72 s custa 1,2 s
+— menos que o `ebur128`. Dez vezes melhor que a estimativa prévia, e foi o que
+tornou a decisão fácil.
+
+`migrations/008_rosto.sql` acrescenta `faces` e `face_area` a `video_samples`, e
+`v_video_shape` ganha `face_fraction` e `face_area_median`. `medir --nivel 2`
+liga a camada.
+
+**Duas coisas que só apareceram medindo:**
+
+1. **Tarja, não esmagamento.** O modelo quer 4:3 e o Reels é 9:16. Rodando os
+   dois nos 15 vídeos: 478 quadros com rosto esmagando, **527 com tarja** — e a
+   diferença se concentra onde o rosto é pequeno (num vídeo, 2 contra 15).
+2. **Confiança não basta.** O modelo deu **0,93 de confiança num
+   liquidificador**. Isso não foi deduzido: desenhei a caixa em cima do quadro,
+   gravei o PNG e olhei. Nenhum limiar de confiança resolveria — o modelo estava
+   seguro e errado ao mesmo tempo. O que separa é o tamanho, verificado nos dois
+   sentidos: rosto real 0,032 · 0,039 · 0,157 · 0,166; liquidificador 0,291 ·
+   0,319 · 0,324 · 0,485. Teto em 0,25, no vão entre os dois.
+
+**O controle grátis.** `quadros.pele()` mede tom de pele em YCbCr — conta que
+qualquer um lê. Correlação de posto com o modelo: **0,518**. Eles concordam
+frouxamente, e a heurística sozinha **não** separaria o perfil que não mostra
+gente. O modelo se paga.
+
+**O que apareceu** (fração das amostras com rosto):
+
+| perfil | |
+|---|---|
+| `receitas` | 0,95 · 0,70 · 0,50 · 0,45 |
+| `premiere` | 0,78 |
+| `receitasdepai` | 0,62 · 0,62 · 0,59 · 0,46 · 0,26 |
+| **`receitasaprenda`** | **0,10 · 0,09 · 0,05 · 0,03 · 0,00** |
+
+E fecha com o que já se sabia: o perfil que não mostra a cara é o mesmo que
+corta *em cima* da própria fala (92%, 82%, 73%) e abre calmo. Narração por cima,
+sem rosto, ritmo imposto — é um método de edição inteiro, e agora tem número.
+
+Ver [ADR 009](docs/decisions/009-modelo-treinado-para-detectar-rosto.md).
+
 ### 2026-09-03 — a decomposição do vídeo deixou de ser jogada fora
 
 O ffmpeg não é um editor que também mede: ele é um **decompositor**. Vídeo →

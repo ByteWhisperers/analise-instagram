@@ -27,7 +27,7 @@ o escopo cresceu.
 |---|---|---|
 | Preparo | `preparar.py verificar` | o que falta na máquina, e o conserto |
 | **Mapeamento** | `pipeline.py mapear "<tema>"` | vocabulário, perfis-semente e a banda medida. Seco: só grava com `--aplicar` |
-| Esquema | `migrar.py aplicar` | as 25 tabelas do PostgreSQL |
+| Esquema | `migrar.py aplicar` | as 25 tabelas do PostgreSQL, em 8 migrations |
 | Descoberta | `pipeline.py descobrir "<nicho>"` | perfis em `profiles`, filtrados pela banda |
 | Coleta | `pipeline.py coletar --nicho X` | conteúdo + fila em `processing_jobs` |
 | Download | `pipeline.py baixar` | `dados/perfis/<perfil>/<id>/midia.mp4` |
@@ -35,7 +35,7 @@ o escopo cresceu.
 | Score | `pipeline.py ranking --nicho X` | quem performa acima do grupo |
 | Conferência | `pipeline.py schema "<nicho>"` | item cru do Actor, por centavos |
 | Faxina | `pipeline.py limpar` | o que dá para liberar. Só apaga com `--aplicar` |
-| **Medição** | `pipeline.py medir` | lê os mp4 → a **série densa** em `video_samples` e os **eventos** em `video_events`, mais o resumo em `content_analyses`. Grátis. `--fps`, `--nivel {0,1}`, `--comparar CODIGO`, `--sugerir NOME` |
+| **Medição** | `pipeline.py medir` | lê os mp4 → a **série densa** em `video_samples` e os **eventos** em `video_events`, mais o resumo em `content_analyses`. Grátis. `--fps`, `--nivel {0,1,2}`, `--comparar CODIGO`, `--sugerir NOME` |
 | Transcrição | `src/transcrever.py` | `transcricao.json` **e** `transcripts`/`transcript_words` no PostgreSQL |
 | Análise | `src/analisar.py` | `dados/analises/<perfil>.json` |
 | Relatório | `src/relatorio.py` | `saida/relatorio.html` |
@@ -68,7 +68,8 @@ Módulos de apoio, sem linha de comando própria:
 | `src/roteiro.py` | a lista de headlines do lote: `nome.mp4 \| texto`. Só função pura |
 | `src/enquadrar.py` | onde o vídeo fica no quadro: `encaixar`, `preencher`, `desfoque`, zoom e deslocamento. Só função pura |
 | `src/formato.py` | texto cru do ffmpeg → a série, os eventos e o resumo. Só função pura |
-| `src/quadros.py` | o pixel → texto na tela por faixa, planos repetidos, composição, paleta. numpy, só função pura |
+| `src/quadros.py` | o pixel → texto na tela por faixa, planos repetidos, composição, paleta, pele. numpy, só função pura |
+| `src/rosto.py` | **o único módulo com modelo treinado**: tem gente na tela, e quanto do quadro ela ocupa. Nunca *quem* |
 | `templates/padrao.json` | `meme-branco` — para vídeo **deitado ou quadrado** |
 | `templates/vertical.json` | `vertical-cheio` — para vídeo **já gravado em pé** (celular) |
 | `templates/desfoque.json` | vídeo inteiro sobre cópia borrada de si mesmo. Serve qualquer proporção |
@@ -92,11 +93,12 @@ Módulos de apoio, sem linha de comando própria:
 | `tests/test_enquadrar.py` | 91 conferências da geometria: três modos, zoom, deslocamento, o preso nos limites |
 | `tests/test_formato.py` | 131 conferências do parsing, da série, dos eventos e da faixa do conjunto |
 | `tests/test_quadros.py` | 30 conferências dos detectores de pixel, com imagem sintética |
-| `tests/test_repos_*.py` | 355 conferências contra um PostgreSQL de verdade |
+| `tests/test_rosto.py` | 27 conferências da tarja, do teto de área e da supressão, com dublê no modelo |
+| `tests/test_repos_*.py` | 361 conferências contra um PostgreSQL de verdade |
 
-**1.611 conferências em 25 arquivos, todas passando** (contadas na saída real,
+**1.644 conferências em 26 arquivos, todas passando** (contadas na saída real,
 não estimadas — contar por arquivo é a única forma que pega bloco de teste que
-não entrou). Rode as vinte e cinco antes de dar qualquer coisa por pronta. As
+não entrou). Rode as vinte e seis antes de dar qualquer coisa por pronta. As
 `test_repos_*` exigem o PostgreSQL de pé; se ele não responder, elas avisam e
 saem sem falhar.
 
@@ -195,6 +197,16 @@ desfazer, e isso travava faxina de código.
   receber headline e legenda. Nenhuma faixa no primeiro, faixas 0 e 7 no
   segundo. Ter verdade conhecida para um detector de visão é raro — não perder
   esses dois arquivos.
+- **Há exatamente um modelo treinado no projeto, e ele mora sozinho.**
+  `src/rosto.py` detecta **presença** de rosto e o tamanho dele — nunca
+  identidade. Não há reconhecimento nem vetor de pessoa, e isso não muda sem
+  ADR nova. O peso fica em `modelos/`, fora do git.
+- **Confiança de modelo não basta.** O detector deu **0,93 num
+  liquidificador**, medido olhando o quadro com a caixa desenhada. O que separa
+  é o tamanho: rosto real 0,03 a 0,17; liquidificador 0,29 a 0,49. Daí o teto
+  em 0,25 — e num nicho de *talking head* ele precisa ser recalibrado
+  **olhando**, não chutando. Ver
+  [ADR 009](docs/decisions/009-modelo-treinado-para-detectar-rosto.md).
 - **Construção entra no score com peso ZERO.** Pesar "corta muito" seria
   afirmar que o traço causa desempenho, e ninguém verificou.
   `desempenho.correlacao_de_construcao()` mede se ele anda junto com o score,

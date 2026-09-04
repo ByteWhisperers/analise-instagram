@@ -349,6 +349,36 @@ def eventos_de_plano(grupos, instantes_ms):
     return achados
 
 
+def pele(quadros):
+    """A fracao de cada quadro em tom de pele. Uma medida por quadro.
+
+    E o **controle grátis** do detector de rosto: `rosto.py` carrega um modelo
+    de terceiro que ninguem consegue auditar, e isto aqui e uma desigualdade
+    aritmetica que qualquer um le em trinta segundos. Se os dois concordarem, o
+    numero do modelo ganhou credibilidade; se discordarem, ha o que investigar
+    antes de confiar nele.
+
+    A regra e a classica em YCbCr — pele humana ocupa uma faixa estreita de
+    crominancia que quase nao muda com o tom da pessoa, porque o que varia entre
+    peles claras e escuras e sobretudo a LUMINANCIA, e essa fica de fora da
+    conta de proposito.
+
+    **O que ela erra, e erra muito:** madeira, pao, papelao, areia e parede bege
+    caem na mesma faixa. Numa cozinha isso e o cenario inteiro. Por isso ela e
+    controle e piso — nunca substituta do detector.
+    """
+    arranjo = np.asarray(quadros, dtype=np.float32)
+    if arranjo.size == 0:
+        return np.zeros(0)
+
+    r, g, b = arranjo[..., 0], arranjo[..., 1], arranjo[..., 2]
+    cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+
+    dentro = ((cb >= 77) & (cb <= 127) & (cr >= 133) & (cr <= 173))
+    return dentro.mean(axis=(1, 2))
+
+
 def paleta(quadros, quantas=3):
     """As cores mais presentes no video inteiro, em #RRGGBB.
 

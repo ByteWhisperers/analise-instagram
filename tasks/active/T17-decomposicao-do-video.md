@@ -50,6 +50,10 @@ dependência direta (nada baixado). O detector de texto acerta o gabarito.
 **Fase 5 — os sinais no score, com peso ZERO**, mais
 `desempenho.correlacao_de_construcao()`.
 
+**Fase 6 — o Nível 2, autorizado por ele em 03/09.** `src/rosto.py` com o
+`Ultra-Light-Fast-Generic-Face-Detector` (1,2 MB, MIT), `migrations/008_rosto.sql`
+e `medir --nivel 2`. Custo medido: 0,016 s por quadro. Ver ADR 009.
+
 ## O que a medição disse, e que só existe a partir de hoje
 
 **Os 3 primeiros segundos contra o resto do próprio vídeo** (razão de
@@ -110,8 +114,11 @@ intervalos. Vale para toda consulta sobre `video_events` com `band`.
 
 ## O que ficou de fora, declarado
 
-- **Nível 2 (onnxruntime):** rosto, OCR de verdade, embeddings visuais. Exige
-  **baixar pesos de modelo** — ponto de parada do V1 §14.3. Decisão dele.
+- **OCR** — ler o que a legenda queimada DIZ, e não só que ela existe. É o que
+  ligaria o texto de dentro do vídeo à máquina de linguagem do projeto (27 mil
+  observações de termos, alimentadas só pela legenda do post). Caro em CPU.
+- **Embeddings visuais** — encheriam a tabela `embeddings`, vazia desde a 001.
+  Sem escala não servem: 15 vídeos não formam vizinhança.
 - **A seção de construção no relatório HTML** e a faixa de tempo em CSS. O
   dado existe; a tela não foi feita.
 - **`--sugerir` com posição de legenda medida.** O `caption_seconds` e a faixa

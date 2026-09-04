@@ -997,6 +997,16 @@ def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
     limite = limite or 200
     fps = fps or midia.FPS_DE_AMOSTRA
     nivel = 1 if nivel is None else int(nivel)
+
+    modelo_de_rosto = None
+    if nivel >= 2:
+        import rosto
+        try:
+            modelo_de_rosto = rosto.carregar_modelo(
+                rosto.caminho_do_modelo(config.RAIZ))
+        except rosto.ErroDeModelo as erro:
+            _linha(str(erro))
+            return 1
     versao = formato.VERSAO_DA_DECOMPOSICAO
     _titulo("4. Medicao do formato")
 
@@ -1054,7 +1064,8 @@ def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
 
             if nivel >= 1:
                 try:
-                    amostras, extras = _olhar_os_quadros(caminho, fps, amostras)
+                    amostras, extras = _olhar_os_quadros(
+                        caminho, fps, amostras, modelo_de_rosto)
                     achados.extend(extras)
                     achados.sort(key=lambda e: (e["inicio_ms"], e["tipo"]))
                 except midia.ErroDeMidia as erro:
@@ -1106,8 +1117,8 @@ def medir(cfg, limite=None, refazer=False, sugerir=None, fps=None,
     return 0
 
 
-def _olhar_os_quadros(caminho, fps, amostras):
-    """O Nivel 1: decodifica o video e acrescenta o que so o pixel diz.
+def _olhar_os_quadros(caminho, fps, amostras, modelo_de_rosto=None):
+    """O Nivel 1 (e o 2, se o modelo vier): o que so o pixel diz.
 
     Devolve `(amostras enriquecidas, eventos novos)`.
 
@@ -1123,6 +1134,17 @@ def _olhar_os_quadros(caminho, fps, amostras):
         return amostras, []
 
     do_pixel = {m["instante_ms"]: m for m in quadros.medidas(tensor, instantes)}
+
+    # Nivel 2: o unico modelo treinado do projeto. Entra pela mesma porta e na
+    # mesma grade — se ele nao estiver carregado, as colunas ficam NULL, que e
+    # "nao olhei" e nao "nao ha ninguem".
+    if modelo_de_rosto is not None:
+        import rosto
+        for medida in rosto.medidas(modelo_de_rosto, tensor, instantes):
+            alvo = do_pixel.get(medida["instante_ms"])
+            if alvo is not None:
+                alvo["rostos"] = medida["rostos"]
+                alvo["fracao_do_rosto"] = medida["fracao_do_rosto"]
 
     # Casa por instante, com tolerancia de meio passo. Amostra sem par fica com
     # as colunas do Nivel 1 em NULL, e NULL diz "nao medi".
@@ -1660,8 +1682,9 @@ def ler_argumentos(argv=None):
                     help="escreve templates/NOME.json a partir do que foi medido")
     md.add_argument("--fps", type=float, default=None,
                     help="amostras por segundo da série densa (padrão: 2)")
-    md.add_argument("--nivel", type=int, default=1, choices=[0, 1],
-                    help="0 = só ffmpeg; 1 = mais a visão em numpy (padrão)")
+    md.add_argument("--nivel", type=int, default=1, choices=[0, 1, 2],
+                    help="0 = só ffmpeg; 1 = mais a visão em numpy (padrão); "
+                         "2 = mais a detecção de rosto (exige modelos/)")
     md.add_argument("--comparar", metavar="CODIGO",
                     help="mostra os produtores que já mediram este post, "
                          "lado a lado, sem medir nada")

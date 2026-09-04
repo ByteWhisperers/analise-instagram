@@ -108,7 +108,7 @@ commits separados deixariam o banco meio pronto se o processo morresse no meio.
 máquina for esta (3,9 GB de RAM).
 
 Migrado do SQLite em 28/08 ([ADR 003](decisions/003-sqlite-como-espinha.md)
-descreve a escolha original, hoje superada). **25 tabelas**, sete migrations.
+descreve a escolha original, hoje superada). **25 tabelas**, oito migrations.
 
 ### As famílias
 
@@ -354,7 +354,11 @@ do arquivo.
 vídeos, com luz, cor, movimento, sonoridade, corte com força, silêncio, pico,
 texto na tela por faixa e plano repetido.
 
-**Mas continua não havendo reconhecimento de objeto, de rosto nem de música**, e
+Desde 03/09 há também **detecção de rosto** (`video_samples.faces` e
+`face_area`), com um modelo treinado de 1,2 MB — o único do projeto, isolado em
+`src/rosto.py`. Ele mede **presença e tamanho**, nunca identidade.
+
+**Mas continua não havendo reconhecimento de objeto nem de música**, e
 o detector de texto **não é OCR** — ele acha estrutura de alta frequência numa
 faixa, e não lê o que está escrito. Texto que aparece em menos de um terço do
 vídeo não é acusado, de propósito: dizer "tem texto" onde não há envenena a

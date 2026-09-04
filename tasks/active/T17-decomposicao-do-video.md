@@ -129,9 +129,28 @@ intervalos. Vale para toda consulta sobre `video_events` com `band`.
   menos que o mínimo de 8 por traço em vários casos, e o resultado seria ruído.
   Precisa de mais coleta.
 
+## Limite achado na Fase 6, e NAO consertado
+
+**O detector de texto perde legenda sobre cena movimentada.** Olhando um quadro
+do `DccWVIXpdeo` para conferir outra coisa, vi uma caixa amarela de legenda no
+alto do quadro que o detector nao acusou. O motivo e estrutural: a legenda tem
+fundo chapado, e a cena embaixo (biscoitos, maos, liquidificador) tem MAIS
+energia de borda que ela. O limiar relativo, que e o que faz o detector
+funcionar sobre fundo desfocado, trabalha contra ele aqui.
+
+**Consequencia direta:** os "0,00 de legenda" do `receitasdepai` podem ser
+limite do detector, e nao ausencia de legenda. O numero nao deve ser lido como
+fato ate isso ser resolvido.
+
+A pista para uma v2: legenda de fundo chapado e uma regiao de cor quase
+CONSTANTE, com borda retangular, que persiste no tempo — o oposto do que o
+detector atual procura.
+
 ## O que fazer em seguida
 
-1. **A seção de construção no relatório** — o dado está no banco e ninguém o vê
+1. **O detector de texto v2** — ver o limite acima. É o número menos confiável
+   da camada hoje.
+2. **A seção de construção no relatório** — o dado está no banco e ninguém o vê
    ainda fora do SQL.
 2. **Coletar mais**, para a correlação ter amostra. Hoje são 15 vídeos de 4
    perfis, todos do mesmo nicho.
